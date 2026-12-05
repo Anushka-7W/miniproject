@@ -1,0 +1,6 @@
+[
+  {"id": "A1", "name": "Agent A (Ravi Kumar)",  "phone": "+91 98450 00001", "email": "ravi@example.com",  "office": "Whitefield Main Rd, Bengaluru", "active_leads": 8, "available": true},
+  {"id": "A2", "name": "Agent B (Priya Nair)",  "phone": "+91 98450 00002", "email": "priya@example.com", "office": "Whitefield Main Rd, Bengaluru", "active_leads": 4, "available": true},
+  {"id": "A3", "name": "Agent C (Arjun Rao)",   "phone": "+91 98450 00003", "email": "arjun@example.com", "office": "Whitefield Main Rd, Bengaluru", "active_leads": 6, "available": true},
+  {"id": "A4", "name": "Agent D (Sneha Iyer)",  "phone": "+91 98450 00004", "email": "sneha@example.com", "office": "Whitefield Main Rd, Bengaluru", "active_leads": 9, "available": true}
+]

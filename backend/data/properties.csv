@@ -1,0 +1,23 @@
+Property Number,Apartment #,Bedrooms,Bathrooms,Rent,Negotiable?,Location,Deposit,Pet Friendly,Furnished
+P001,A-101,1,1,14000,Yes,Electronic City,56000,No,Unfurnished
+P002,A-204,2,2,22000,Yes,Whitefield,88000,Yes,Semi-Furnished
+P003,B-305,3,3,42000,No,Whitefield,168000,Yes,Furnished
+P004,B-112,2,2,26000,Yes,Whitefield,104000,No,Furnished
+P005,C-401,3,2,38000,Yes,Marathahalli,152000,Yes,Semi-Furnished
+P006,C-203,1,1,16000,No,HSR Layout,64000,Yes,Furnished
+P007,D-502,2,2,32000,Yes,HSR Layout,128000,Yes,Furnished
+P008,D-301,3,3,55000,No,Koramangala,220000,No,Furnished
+P009,E-102,2,1,24000,Yes,Marathahalli,96000,No,Unfurnished
+P010,E-607,2,2,35000,Yes,Indiranagar,140000,Yes,Semi-Furnished
+P011,F-210,1,1,20000,Yes,Indiranagar,80000,No,Furnished
+P012,F-405,3,2,45000,Yes,Bellandur,180000,Yes,Furnished
+P013,G-103,2,2,28000,No,Bellandur,112000,Yes,Semi-Furnished
+P014,G-308,4,4,70000,Yes,Koramangala,280000,Yes,Furnished
+P015,H-201,2,2,21000,Yes,Hebbal,84000,Yes,Unfurnished
+P016,H-504,3,3,40000,No,Hebbal,160000,No,Semi-Furnished
+P017,J-109,1,1,12500,Yes,Electronic City,50000,Yes,Unfurnished
+P018,J-212,2,2,18000,Yes,Electronic City,72000,No,Semi-Furnished
+P019,K-306,3,2,33000,Yes,Whitefield,132000,No,Unfurnished
+P020,K-410,2,2,30000,Yes,Koramangala,120000,Yes,Semi-Furnished
+P021,L-115,1,1,17500,No,Marathahalli,70000,No,Furnished
+P022,L-220,3,3,48000,Yes,HSR Layout,192000,Yes,Furnished
