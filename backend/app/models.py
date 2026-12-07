@@ -1,6 +1,11 @@
 import secrets
 from dataclasses import dataclass, field, asdict
+from datetime import datetime
 from typing import Optional, List, Dict, Any
+
+
+def now_iso() -> str:
+    return datetime.now().isoformat(timespec="seconds")
 
 
 # ---------------------------------------------------------------------------
@@ -19,7 +24,30 @@ class Property:
     pet_friendly: bool
     furnished: str
     property_type: str = ""
-    extras: Dict[str, str] = field(default_factory=dict)   # any unmapped CSV columns (internal only)
+    area_sqft: int = 0
+    floor: Optional[int] = None
+    parking: str = "None"                  # None | Bike | Car | Car & Bike
+    amenities: List[str] = field(default_factory=list)
+    availability: str = "Available"
+    nearest_metro: str = ""
+    metro_distance_km: Optional[float] = None
+    owner_ref: str = ""
+    data_source: str = ""
+    internal_notes: str = ""
+    agent_id: str = ""
+    extras: Dict[str, str] = field(default_factory=dict)   # unmapped CSV columns (internal only)
+
+    @property
+    def car_parking(self) -> bool:
+        return self.parking in ("Car", "Car & Bike")
+
+    @property
+    def bike_parking(self) -> bool:
+        return self.parking in ("Bike", "Car & Bike")
+
+    @property
+    def has_parking(self) -> bool:
+        return self.parking != "None"
 
 
 # ---------------------------------------------------------------------------
@@ -27,8 +55,8 @@ class Property:
 # ---------------------------------------------------------------------------
 @dataclass(frozen=True)
 class Criterion:
-    """A deterministic filter. `key` is a Property attribute name.
-    op: 'eq' | 'max' (<=) | 'min' (>=) | 'is_true'."""
+    """Deterministic filter on a Property attribute.
+    op: 'eq' | 'in' | 'max' (<=) | 'min' (>=) | 'is_true' | 'contains' (list membership)."""
     key: str
     op: str
     value: Any = None
@@ -36,11 +64,17 @@ class Criterion:
 
 @dataclass
 class Answer:
-    key: str                              # attribute key, e.g. "location"
-    topic: str                            # e.g. "Location"
-    question: str                         # question text that was shown
-    label: str                            # what the client picked, e.g. "Whitefield"
-    criterion: Optional[Criterion] = None  # None => "No preference" (skipped)
+    key: str
+    topic: str
+    question: str
+    label: str
+    criterion: Optional[Criterion] = None          # None => "No preference"
+    chosen_by: str = "rules"                       # who picked this question: "llm" or "rules"
+    candidates_before: int = 0
+    candidates_after: int = 0
+    options_shown: List[Dict[str, Any]] = field(default_factory=list)
+    excluded: List[str] = field(default_factory=list)   # property numbers removed by this answer (internal)
+    asked_at: str = ""
 
     @property
     def skipped(self) -> bool:
@@ -49,15 +83,18 @@ class Answer:
 
 @dataclass
 class Requirements:
-    """Summary of the client's active selections (used for messages and the staff log)."""
+    """Summary of the client's menu selections (messages and staff log)."""
     location: Optional[str] = None
     bedrooms: Optional[int] = None
-    budget_max: Optional[int] = None      # monthly rent in INR
+    budget_max: Optional[int] = None
     bathrooms_min: Optional[int] = None
     pet_friendly: Optional[bool] = None
     furnished: Optional[str] = None
     max_deposit: Optional[int] = None
     property_type: Optional[str] = None
+    parking: Optional[str] = None
+    amenities: Optional[List[str]] = None
+    metro_km: Optional[float] = None
 
     def update(self, data: Dict[str, Any]) -> None:
         for key, value in data.items():
@@ -83,6 +120,12 @@ class Requirements:
             parts.append(self.furnished)
         if self.bathrooms_min:
             parts.append(f"{self.bathrooms_min}+ bathrooms")
+        if self.parking:
+            parts.append(self.parking)
+        if self.amenities:
+            parts.append("amenities: " + ", ".join(self.amenities))
+        if self.metro_km:
+            parts.append(f"within {self.metro_km:g} km of a metro")
         if self.max_deposit:
             parts.append(f"deposit <= Rs.{self.max_deposit:,}")
         return ", ".join(parts) if parts else "(no specific preferences)"
@@ -90,14 +133,18 @@ class Requirements:
 
 @dataclass
 class Match:
-    property: Property            # INTERNAL record
+    property: Property                                     # INTERNAL record
     rank: int
-    highlights: List[str] = field(default_factory=list)   # client-safe reasons it fits
+    highlights: List[str] = field(default_factory=list)    # client-safe reasons it fits
+    tradeoffs: List[str] = field(default_factory=list)     # client-safe differences
+    soft_hits: List[str] = field(default_factory=list)
+    unmet: List[str] = field(default_factory=list)
+    stretch: bool = False
+    why: str = ""                                          # INTERNAL ranking explanation
 
 
 class CardRegistry:
-    """Maps opaque, per-session card ids to internal property numbers.
-    Lives only on the server inside LeadState; never serialised to the client."""
+    """Maps opaque per-session card ids to internal property numbers (server-side only)."""
 
     def __init__(self) -> None:
         self._to_internal: Dict[str, str] = {}
@@ -124,17 +171,28 @@ class Customer:
 class LeadState:
     customer: Customer
     session_ref: str = field(default_factory=lambda: "s_" + secrets.token_hex(4))
+    created_at: str = field(default_factory=now_iso)
     answers: List[Answer] = field(default_factory=list)
     requirements: Requirements = field(default_factory=Requirements)
+    comment_text: str = ""                                   # exactly as submitted
+    comment_analysis: Optional[Dict[str, Any]] = None
+    comments_done: bool = False
     candidate_count: int = 0
-    matches: List[Match] = field(default_factory=list)            # INTERNAL
-    registry: CardRegistry = field(default_factory=CardRegistry)  # INTERNAL
-    recommendations: Optional[Dict[str, Any]] = None              # CLIENT-SAFE payload
+    matches: List[Match] = field(default_factory=list)       # INTERNAL
+    registry: CardRegistry = field(default_factory=CardRegistry)
+    search_report: Dict[str, Any] = field(default_factory=dict)   # INTERNAL
+    recommendations: Optional[Dict[str, Any]] = None         # CLIENT-SAFE payload
     preferences_done: bool = False
     searched: bool = False
     presented: bool = False
     agent: Optional[Dict[str, Any]] = None
+    assignment_reason: str = ""
     brief: Optional[str] = None
     approved: Optional[bool] = None
     notified: bool = False
     escalated: bool = False
+    llm_log: List[Dict[str, Any]] = field(default_factory=list)
+    events: List[Dict[str, str]] = field(default_factory=list)
+
+    def log(self, event: str, detail: str = "") -> None:
+        self.events.append({"at": now_iso(), "event": event, "detail": detail})

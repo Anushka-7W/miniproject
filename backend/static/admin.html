@@ -1,0 +1,222 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>Admin dashboard</title>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--tx:#1b1f24;--mu:#667085;--bd:#dde1e7;--ac:#2557d6;--ok:#15803d;--wn:#b45309;--er:#b91c1c;--bgs:#eef1f6}
+@media (prefers-color-scheme:dark){:root{--bg:#14171c;--card:#1d2128;--tx:#e8eaed;--mu:#9aa3af;--bd:#333a45;--ac:#7aa2ff;--ok:#4ade80;--wn:#fbbf24;--er:#f87171;--bgs:#262b34}}
+*{box-sizing:border-box}body{margin:0;font:14px/1.45 system-ui,sans-serif;background:var(--bg);color:var(--tx)}
+header{display:flex;gap:16px;align-items:center;padding:10px 20px;background:var(--card);border-bottom:1px solid var(--bd);flex-wrap:wrap}
+header h1{font-size:16px;margin:0}nav{display:flex;gap:4px;flex:1}
+nav button,.btn{border:1px solid var(--bd);background:var(--card);color:var(--tx);padding:6px 12px;border-radius:6px;cursor:pointer;font:inherit}
+nav button.on,.btn.pri{background:var(--ac);color:#fff;border-color:var(--ac)}
+main{padding:20px;max-width:1300px;margin:0 auto}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:12px}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:8px;padding:14px;margin-bottom:14px}
+.stat b{display:block;font-size:26px}.stat span{color:var(--mu);font-size:12px}
+table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--bd);vertical-align:top}
+th{color:var(--mu);font-weight:600;font-size:12px}tr.row{cursor:pointer}tr.row:hover{background:var(--bgs)}
+.wrap{overflow-x:auto}.b{display:inline-block;padding:1px 8px;border-radius:10px;font-size:12px;background:var(--bgs)}
+.b.ok{color:var(--ok)}.b.wn{color:var(--wn)}.b.er{color:var(--er)}.mu{color:var(--mu)}
+h2{font-size:15px;margin:0 0 8px}pre{white-space:pre-wrap;background:var(--bgs);padding:10px;border-radius:6px;margin:0}
+input,select,textarea{font:inherit;padding:6px 8px;border:1px solid var(--bd);border-radius:6px;background:var(--card);color:var(--tx)}
+.bar{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px}textarea{width:100%}
+#login{max-width:340px;margin:12vh auto;display:flex;flex-direction:column;gap:10px}
+.err{color:var(--er)}dl{display:grid;grid-template-columns:170px 1fr;gap:4px 12px;margin:0}dt{color:var(--mu)}dd{margin:0}
+dialog{border:1px solid var(--bd);border-radius:8px;background:var(--card);color:var(--tx);max-width:680px;width:92%}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:14px}@media(max-width:800px){.two{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<form id="login" hidden>
+  <h1>Admin sign in</h1>
+  <input id="u" placeholder="Username" autocomplete="username" required>
+  <input id="p" type="password" placeholder="Password" autocomplete="current-password" required>
+  <button class="btn pri">Sign in</button><div id="lerr" class="err"></div>
+</form>
+<div id="app" hidden>
+  <header><h1>Property admin</h1>
+    <nav><button data-tab="overview">Overview</button><button data-tab="enquiries">Enquiries</button>
+    <button data-tab="agents">Agents</button><button data-tab="properties">Properties</button></nav>
+    <span id="who" class="mu"></span><button class="btn" data-act="logout">Sign out</button></header>
+  <main id="view"></main>
+</div>
+<dialog id="dlg"><div id="dlgbody"></div><p><button class="btn" data-act="closedlg">Close</button></p></dialog>
+<script>
+const API='/api/admin',$=s=>document.querySelector(s);
+const S={tab:'overview',ref:null,user:null,updated:null,facets:null,timer:null};
+const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const money=v=>v==null?'-':'Rs.'+Number(v).toLocaleString('en-IN');
+const when=v=>v?esc(String(v).replace('T',' ')):'-';
+const ST={in_progress:'In progress',recommended:'Recommended',pending_approval:'Awaiting approval',assigned:'Assigned',unassigned:'Unassigned',closed:'Closed'};
+const badge=(t,c='')=>`<span class="b ${c}">${esc(t)}</span>`;
+const stBadge=s=>badge(ST[s]||s,s==='assigned'?'ok':s==='unassigned'||s==='pending_approval'?'wn':'');
+
+async function api(path,opts={}){
+  const r=await fetch(API+path,{credentials:'same-origin',headers:{'X-Requested-With':'admin-dashboard','Content-Type':'application/json'},...opts});
+  if(r.status===401){showLogin();throw new Error('auth');}
+  const j=await r.json().catch(()=>({}));
+  if(!r.ok)throw new Error(typeof j.detail==='string'?j.detail:'Request rejected (check the values)');
+  return j;
+}
+function showLogin(){clearInterval(S.timer);$('#app').hidden=true;$('#login').hidden=false;}
+function showApp(){$('#login').hidden=true;$('#app').hidden=false;$('#who').textContent=S.user.username+' ('+S.user.role+')';
+  clearInterval(S.timer);S.timer=setInterval(tick,5000);render();}
+$('#login').addEventListener('submit',async e=>{e.preventDefault();$('#lerr').textContent='';
+  try{const r=await fetch(API+'/login',{method:'POST',credentials:'same-origin',
+    headers:{'X-Requested-With':'admin-dashboard','Content-Type':'application/json'},
+    body:JSON.stringify({username:$('#u').value,password:$('#p').value})});
+    const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(typeof j.detail==='string'?j.detail:'Sign in failed');
+    $('#p').value='';S.user=j;showApp();}catch(x){$('#lerr').textContent=x.message;}});
+
+function kv(o){return '<dl>'+Object.entries(o).map(([k,v])=>`<dt>${esc(k)}</dt><dd>${v}</dd>`).join('')+'</dl>';}
+function list(a,f=esc){return a&&a.length?'<ul>'+a.map(x=>'<li>'+f(x)+'</li>').join('')+'</ul>':'<span class="mu">none</span>';}
+
+/* ---------- views ---------- */
+async function render(){
+  document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.dataset.tab===S.tab));
+  try{
+    if(S.tab==='overview')await vOverview();
+    else if(S.tab==='enquiries')S.ref?await vDetail():await vList();
+    else if(S.tab==='agents')await vAgents();
+    else await vProps();
+  }catch(e){if(e.message!=='auth')$('#view').innerHTML='<p class="err">'+esc(e.message)+'</p>';}
+}
+async function tick(){
+  try{
+    if(S.tab==='overview')await vOverview();
+    else if(S.tab==='enquiries'&&!S.ref&&$('#tbl'))await loadList();
+    else if(S.tab==='enquiries'&&S.ref){const d=await api('/enquiries/'+S.ref);
+      if(d.summary.updated_at!==S.updated&&!document.activeElement.matches('textarea,input,select'))render();}
+  }catch(e){}
+}
+const LABELS={total_enquiries:'Total enquiries',new_enquiries_24h:'New (last 24h)',active_clients:'Active clients',completed_sessions:'Completed sessions',
+total_properties:'Total properties',available_properties:'Available properties',shortlisted_properties:'Currently shortlisted',total_agents:'Agents',
+agents_with_clients:'Agents with clients',unassigned_enquiries:'Unassigned enquiries',awaiting_follow_up:'Awaiting follow-up',enquiries_needing_comment_review:'Comments needing review'};
+async function vOverview(){const o=await api('/overview');
+  $('#view').innerHTML='<div class="grid">'+Object.entries(LABELS).map(([k,l])=>`<div class="card stat"><b>${esc(o[k])}</b><span>${l}</span></div>`).join('')+'</div>';}
+
+async function vList(){
+  $('#view').innerHTML=`<div class="bar"><input id="q" placeholder="Search name, phone, area, comment"><select id="fs"><option value="">All statuses</option>
+  ${Object.entries(ST).map(([k,v])=>`<option value="${k}">${v}</option>`).join('')}</select></div>
+  <div class="card wrap"><table><thead><tr><th>Ref</th><th>Date</th><th>Client</th><th>Requirement</th><th>Comment</th><th>Status</th><th>Agent</th></tr></thead><tbody id="tbl"></tbody></table></div>`;
+  await loadList();
+}
+async function loadList(){
+  const p=new URLSearchParams();if($('#q')&&$('#q').value)p.set('q',$('#q').value);if($('#fs')&&$('#fs').value)p.set('status',$('#fs').value);
+  const d=await api('/enquiries?'+p);
+  $('#tbl').innerHTML=d.items.map(i=>`<tr class="row" data-ref="${esc(i.session_ref)}"><td>${esc(i.session_ref)}</td><td>${when(i.created_at)}</td>
+   <td>${esc(i.customer_name)}<br><span class="mu">${esc(i.customer_phone)}</span></td>
+   <td>${esc([i.bedrooms?i.bedrooms+' BHK':'',i.property_type,i.location,i.budget_max?'up to '+money(i.budget_max):'',i.furnished].filter(Boolean).join(', ')||'-')}</td>
+   <td>${i.comment?esc(i.comment.slice(0,60))+(i.comment.length>60?'...':'')+' ':''}${i.needs_review?badge('review','wn'):''}</td>
+   <td>${stBadge(i.status)}<br><span class="mu">${esc(i.stage)}</span></td>
+   <td>${esc(i.agent_id||(i.proposed_agent?'proposed '+i.proposed_agent:'-'))}</td></tr>`).join('')||'<tr><td colspan="7" class="mu">No enquiries yet</td></tr>';
+}
+
+function itemRows(items){return items.map(i=>`<tr><td>${esc(i.label)}${i.conflict?' '+badge('conflict','er'):''}</td><td>${i.strength==='firm'?'required':'preferred'}</td>
+  <td>${badge(i.status==='confirmed'?'confirmed':'needs review',i.status==='confirmed'?'ok':'wn')}</td>
+  <td>${{hard:'Hard filter',soft:'Ranking only',none:'Not applied'}[i.mode]||esc(i.mode)}</td><td class="mu">${esc(i.evidence)}</td><td>${esc(i.note)}</td></tr>`).join('');}
+
+async function vDetail(){
+  const d=await api('/enquiries/'+S.ref),x=d.data,s=d.summary,an=(x.comment||{}).analysis,sr=x.search_report||{};S.updated=s.updated_at;
+  const canEdit=S.user.role==='admin';
+  const ans=(x.answers||[]).map((a,i)=>`<tr><td>${i+1}</td><td>${esc(a.topic)}</td><td>${a.criterion?esc(a.label):badge('no preference')}</td><td>${esc(a.chosen_by)}</td>
+   <td>${a.candidates_before} &rarr; ${a.candidates_after}</td><td class="mu">${(a.options_shown||[]).map(o=>esc(o.label)+' ('+o.count+')').join('; ')}</td>
+   <td class="mu">${(a.excluded||[]).length?esc(a.excluded.join(', ')):'-'}</td></tr>`).join('');
+  let cm='<p class="mu">The client did not add a comment.</p>';
+  if(an){cm=`<p><b>Original (verbatim)</b></p><pre>${esc(an.original_comment)}</pre><p><b>Normalised</b> ${badge(an.source==='llm'?'LLM '+(an.model||''):'rule-based','')}</p><pre>${esc(an.normalized_comment)}</pre>
+   <div class="wrap"><table><thead><tr><th>Extracted requirement</th><th>Strength</th><th>Status</th><th>Used as</th><th>Evidence</th><th>Note</th></tr></thead><tbody>${itemRows(an.items)||'<tr><td colspan="6" class="mu">Nothing extracted</td></tr>'}</tbody></table></div>
+   ${an.budget_flexibility?`<p><b>Budget flexibility:</b> ${esc(an.budget_flexibility.level)} - ${esc(an.budget_flexibility.note)} ${badge(an.budget_flexibility.status,an.budget_flexibility.status==='confirmed'?'ok':'wn')}</p>`:''}
+   ${an.move_in_timeline?`<p><b>Move-in timeline:</b> ${esc(an.move_in_timeline.text)}</p>`:''}
+   ${an.contradictions.length?'<p class="err"><b>Contradictions</b></p>'+list(an.contradictions,c=>esc(c.text)+' - '+esc(c.reason)):''}
+   ${an.needs_clarification.length?'<p><b>Needs clarification</b></p>'+list(an.needs_clarification):''}
+   ${an.unmapped.length?'<p><b>Other notes (not in property data)</b></p>'+list(an.unmapped,u=>esc(u.text)+' - '+esc(u.reason)):''}`;}
+  const matches=d.matched_properties.map(p=>{const m=(x.matches||[]).find(z=>z.property_number===p.number)||{};
+   return `<tr class="row" data-prop="${esc(p.number)}"><td>${esc(m.rank)}</td><td>${esc(p.number)} ${p.is_sample_data?badge('sample'):''}</td><td>${esc(p.bedrooms)} BHK ${esc(p.property_type)}, ${esc(p.location)}</td><td>${money(p.rent)}</td>
+   <td>${list(m.highlights)}</td><td>${list(m.tradeoffs)}</td><td class="mu">${esc(m.why)}</td></tr>`;}).join('');
+  const ex=(sr.excluded_by_comment_filters||[]).map(e=>esc(e.property)+' (failed: '+esc(e.failed.join(', '))+')');
+  const hist=d.history.map(h=>`<tr><td>${when(h.at)}</td><td>${esc(h.kind)}</td><td>${esc(h.previous_agent_id||'-')} &rarr; ${esc(h.agent_id)}</td><td>${esc(h.by_user)}</td><td>${esc(h.reason)}</td></tr>`).join('');
+  const ag=d.assigned_agent;
+  $('#view').innerHTML=`<p><button class="btn" data-act="back">&larr; All enquiries</button></p>
+  <div class="card"><h2>${esc(s.customer_name)} <span class="mu">${esc(s.customer_phone)} - ${esc(s.session_ref)}</span></h2>${stBadge(s.status)} ${badge(s.stage)} ${s.needs_review?badge('comment needs review','wn'):''}
+   <p class="mu">Created ${when(s.created_at)} - updated ${when(s.updated_at)}</p></div>
+  <div class="card"><h2>1. Menu selections (primary)</h2><div class="wrap"><table><thead><tr><th>#</th><th>Topic</th><th>Answer</th><th>Question by</th><th>Properties</th><th>Options shown</th><th>Excluded</th></tr></thead><tbody>${ans||'<tr><td colspan="7" class="mu">No answers yet</td></tr>'}</tbody></table></div></div>
+  <div class="card"><h2>2. Additional comment and extracted requirements</h2>${cm}</div>
+  <div class="card"><h2>3. Search and filtering</h2>${kv({'Pool':esc(sr.pool_size??'-'),'After menu selections':esc(sr.after_menu_selections??'-'),
+   'Hard comment requirements':list(sr.hard_comment_requirements),'Soft comment preferences':list(sr.soft_comment_preferences),'After hard comment filters':esc(sr.after_hard_comment_filters??'-'),
+   'Budget stretch ceiling':sr.stretch_ceiling?money(sr.stretch_ceiling):'none','Status':esc(sr.status||'-'),'Ranking rule':esc(sr.ranking_rule||'-'),'Excluded by comment filters':list(ex,v=>v)})}</div>
+  <div class="card"><h2>4. Recommendations</h2><div class="wrap"><table><thead><tr><th>#</th><th>Property</th><th>Summary</th><th>Rent</th><th>Why recommended</th><th>Trade-offs</th><th>Ranking</th></tr></thead><tbody>${matches||'<tr><td colspan="7" class="mu">None</td></tr>'}</tbody></table></div></div>
+  <div class="two"><div class="card"><h2>5. Agent</h2>
+   ${kv({'Assigned':ag?esc(ag.name)+' - '+esc(ag.phone)+' - '+esc(ag.email):'<span class="mu">not assigned</span>','System proposal':d.proposed_agent?esc(d.proposed_agent.name):'-','Reason':esc(x.assignment_reason||'-')})}
+   ${canEdit&&d.can_assign?`<hr><div class="bar"><select id="ag">${d.agents.map(a=>`<option value="${esc(a.id)}" ${a.available?'':'disabled'}>${esc(a.name)} (${a.active_leads} leads${a.available?'':', unavailable'})</option>`).join('')}</select>
+   <input id="why" maxlength="300" placeholder="Reason (optional)"><button class="btn pri" data-act="assign">${ag?'Reassign':'Assign'}</button></div><div id="aerr" class="err"></div>`:''}
+   <h2 style="margin-top:12px">Assignment history</h2><div class="wrap"><table><thead><tr><th>When</th><th>Type</th><th>Agent</th><th>By</th><th>Reason</th></tr></thead><tbody>${hist||'<tr><td colspan="5" class="mu">None</td></tr>'}</tbody></table></div></div>
+   <div class="card"><h2>6. Follow-up and notes</h2>
+   ${canEdit?`<div class="bar"><select id="st"><option value="">Keep status</option><option value="recommended">Recommended</option><option value="unassigned">Unassigned</option><option value="closed">Close enquiry</option></select>
+   <label><input type="checkbox" id="fu" ${d.admin.followed_up_at?'checked':''}> Followed up</label></div><textarea id="note" rows="3" maxlength="1000" placeholder="Internal note (never shown to the client)"></textarea>
+   <p><button class="btn pri" data-act="save">Save</button> <span id="serr" class="err"></span></p>`:''}
+   ${list(d.admin.notes||[],n=>'<span class="mu">'+when(n.at)+' '+esc(n.by)+':</span> '+esc(n.text))}</div></div>
+  <div class="card"><h2>7. Agent brief</h2><pre>${esc(x.brief||'Not generated yet')}</pre></div>
+  <div class="card"><h2>8. AI involvement and event log</h2>${list(x.llm_log||[],l=>esc(l.stage)+': '+(l.used_llm?'LLM ('+esc(l.model)+')':'rules/fallback')+' - '+esc(l.output))}
+   <hr>${list(x.events||[],e=>'<span class="mu">'+when(e.at)+'</span> '+esc(e.event)+' '+esc(e.detail))}</div>`;
+}
+
+async function vAgents(){const d=await api('/agents');
+  $('#view').innerHTML=d.items.map(a=>`<div class="card"><h2>${esc(a.name)} <span class="mu">${esc(a.id)}</span> ${badge(a.available?'available':'unavailable',a.available?'ok':'er')}</h2>
+  ${kv({'Contact':esc(a.phone)+' - '+esc(a.email),'Office':esc(a.office),'Workload (active leads)':esc(a.active_leads),'Assigned via system':esc(a.assigned_in_system),
+   'Areas covered':a.areas?esc([].concat(a.areas).join(', ')):'<span class="mu">not in agents.json</span>','Specialisations':a.specializations?esc([].concat(a.specializations).join(', ')):'<span class="mu">not in agents.json</span>',
+   'Properties responsible':esc(a.properties_responsible),'Assigned enquiries':list(a.assigned_enquiries,e=>`<a href="#" data-ref="${esc(e.session_ref)}" class="gotoenq">${esc(e.customer_name)} (${esc(e.session_ref)})</a>`),
+   'Recent history':list(a.history,h=>when(h.at)+' '+esc(h.kind)+' '+esc(h.previous_agent_id||'-')+' &rarr; '+esc(h.agent_id)+' by '+esc(h.by_user))})}</div>`).join('');}
+
+async function vProps(){
+  if(!S.facets)S.facets=await api('/properties/facets');const f=S.facets;
+  const sel=(id,l,a)=>`<select id="${id}"><option value="">${l}</option>${a.map(v=>`<option>${esc(v)}</option>`).join('')}</select>`;
+  $('#view').innerHTML=`<div class="bar"><input id="pq" placeholder="Search ref, apartment, owner, notes">${sel('pl','Locality',f.locations)}${sel('pa','Availability',f.availability)}
+  ${sel('pt','Type',f.property_types)}${sel('pb','Bedrooms',f.bedrooms)}${sel('pf','Furnishing',f.furnished)}${sel('pm','Amenity',f.amenities)}
+  <input id="mn" type="number" min="0" placeholder="Min rent" style="width:110px"><input id="mx" type="number" min="0" placeholder="Max rent" style="width:110px">
+  <button class="btn pri" data-act="psearch">Search</button></div><div id="pcount" class="mu"></div>
+  <div class="card wrap"><table><thead><tr><th>Ref</th><th>Locality</th><th>Type</th><th>BHK/Bath</th><th>Rent</th><th>Furnishing</th><th>Parking</th><th>Availability</th><th>Metro</th><th>Agent</th></tr></thead><tbody id="ptbl"></tbody></table></div>`;
+  await loadProps();}
+async function loadProps(){
+  const m={q:'pq',location:'pl',availability:'pa',property_type:'pt',bedrooms:'pb',furnished:'pf',amenity:'pm',min_rent:'mn',max_rent:'mx'},p=new URLSearchParams({limit:200});
+  for(const[k,id]of Object.entries(m)){const v=$('#'+id).value;if(v)p.set(k,v);}
+  const d=await api('/properties?'+p);$('#pcount').textContent=d.total+' properties'+(d.total>d.items.length?' (showing first '+d.items.length+', refine filters)':'');
+  $('#ptbl').innerHTML=d.items.map(x=>`<tr class="row" data-prop="${esc(x.number)}"><td>${esc(x.number)}</td><td>${esc(x.location)}</td><td>${esc(x.property_type)}</td><td>${x.bedrooms}/${x.bathrooms}</td>
+  <td>${money(x.rent)}</td><td>${esc(x.furnished)}</td><td>${esc(x.parking)}</td><td>${badge(x.availability,x.availability==='Available'?'ok':'wn')}</td><td>${esc(x.nearest_metro)} ${x.metro_distance_km??''} km</td><td>${esc(x.agent_id)}</td></tr>`).join('');}
+async function propDialog(n){const p=await api('/properties/'+encodeURIComponent(n));
+  const rows={Reference:p.number,'Apartment #':p.apartment,Type:p.property_type,Locality:p.location,Bedrooms:p.bedrooms,Bathrooms:p.bathrooms,'Area (sq ft)':p.area_sqft,Floor:p.floor,
+  Rent:money(p.rent),Negotiable:p.negotiable?'Yes':'No',Deposit:money(p.deposit),'Pet friendly':p.pet_friendly?'Yes':'No',Furnishing:p.furnished,Parking:p.parking,
+  Amenities:(p.amenities||[]).join(', '),Availability:p.availability,'Nearest metro':(p.nearest_metro||'-')+' ('+(p.metro_distance_km??'?')+' km, approx.)','Owner ref':p.owner_ref,
+  'Agent responsible':(p.agent_name||'-')+' '+p.agent_id,'Internal notes':p.internal_notes,'Data source':p.data_source+(p.is_sample_data?' (synthetic, not a real listing)':''),
+  'Recommended in':(p.recommended_in||[]).join(', ')||'-'};
+  for(const[k,v]of Object.entries(p.extras||{}))rows[k]=v;
+  $('#dlgbody').innerHTML='<h2>Property '+esc(p.number)+'</h2>'+kv(Object.fromEntries(Object.entries(rows).map(([k,v])=>[k,esc(v)])));$('#dlg').showModal();}
+
+/* ---------- events ---------- */
+document.addEventListener('click',async e=>{
+  const t=e.target;
+  const tab=t.closest('[data-tab]');if(tab){S.tab=tab.dataset.tab;S.ref=null;return render();}
+  const row=t.closest('tr[data-ref]');if(row){S.ref=row.dataset.ref;return render();}
+  const pr=t.closest('tr[data-prop]');if(pr){return propDialog(pr.dataset.prop).catch(x=>alert(x.message));}
+  const g=t.closest('.gotoenq');if(g){e.preventDefault();S.tab='enquiries';S.ref=g.dataset.ref;return render();}
+  const a=t.closest('[data-act]');if(!a)return;const act=a.dataset.act;
+  try{
+    if(act==='logout'){await api('/logout',{method:'POST'});showLogin();}
+    else if(act==='closedlg')$('#dlg').close();
+    else if(act==='back'){S.ref=null;render();}
+    else if(act==='psearch')await loadProps();
+    else if(act==='assign'){$('#aerr').textContent='';
+      await api('/enquiries/'+S.ref+'/assign',{method:'POST',body:JSON.stringify({agent_id:$('#ag').value,reason:$('#why').value})});render();}
+    else if(act==='save'){$('#serr').textContent='';
+      await api('/enquiries/'+S.ref+'/update',{method:'POST',body:JSON.stringify({status:$('#st').value||null,followed_up:$('#fu').checked,note:$('#note').value})});render();}
+  }catch(x){if(x.message==='auth')return;const el=$('#aerr')&&act==='assign'?$('#aerr'):$('#serr');if(el)el.textContent=x.message;else alert(x.message);}
+});
+document.addEventListener('input',e=>{if(e.target.id==='q'||e.target.id==='fs')loadList().catch(()=>{});});
+document.addEventListener('change',e=>{if(e.target.id==='fs')loadList().catch(()=>{});});
+(async()=>{try{S.user=await api('/me');showApp();}catch(e){showLogin();}})();
+</script>
+</body>
+</html>

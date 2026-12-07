@@ -25,6 +25,9 @@ class Question:
     chosen_by: str          # "llm" or "rules"
 
 
+_PENALTY = {"multi": 0.4, "flag": 0.1}   # optional-extras questions are asked after the core ones
+
+
 def _narrowing(options: List[Option], n: int) -> float:
     """Typical share of the remaining properties left after answering (lower = narrows more)."""
     return (sum(o.count for o in options) / len(options)) / n
@@ -32,7 +35,11 @@ def _narrowing(options: List[Option], n: int) -> float:
 
 def _rank(askable: Dict[str, List[Option]], n: int) -> List[str]:
     order = list(askable)
-    return sorted(askable, key=lambda k: (_narrowing(askable[k], n), order.index(k)))
+
+    def score(k: str) -> float:
+        return _narrowing(askable[k], n) + _PENALTY.get(ATTRIBUTES_BY_KEY[k].kind, 0.0)
+
+    return sorted(askable, key=lambda k: (score(k), order.index(k)))
 
 
 def _clean_question(text) -> Optional[str]:
@@ -96,7 +103,6 @@ def plan_next_question(candidates: List[Property], answers: List[Answer]) -> Opt
     ranked = _rank(askable, n)
     key, text, chosen_by = ranked[0], None, "rules"
 
-    # Only call the LLM when there is a real choice to make.
     if len(askable) > 1 and llm.llm_available():
         may_stop = asked >= config.MIN_QUESTIONS and n <= config.STOP_AT_REMAINING * 2
         decision = _ask_llm(n, answers, askable, may_stop)

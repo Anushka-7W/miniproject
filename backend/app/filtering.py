@@ -10,10 +10,14 @@ def _norm(value):
 
 def matches(p: Property, c: Criterion) -> bool:
     actual = getattr(p, c.key, None)
+    if c.op == "contains":
+        return isinstance(actual, (list, tuple, set)) and c.value in actual
     if actual is None or actual == "":
         return False
     if c.op == "eq":
         return _norm(actual) == _norm(c.value)
+    if c.op == "in":
+        return _norm(actual) in {_norm(v) for v in c.value}
     if c.op == "max":
         return actual <= c.value
     if c.op == "min":
@@ -55,4 +59,11 @@ def requirements_from(criteria: Iterable[Criterion]) -> Requirements:
             r.furnished = c.value
         elif c.key == "property_type":
             r.property_type = c.value
+        elif c.key in ("car_parking", "bike_parking"):
+            label = "Car parking" if c.key == "car_parking" else "Bike parking"
+            r.parking = f"{r.parking} + {label}" if r.parking else label
+        elif c.key == "amenities":
+            r.amenities = (r.amenities or []) + [c.value]
+        elif c.key == "metro_distance_km":
+            r.metro_km = c.value
     return r
