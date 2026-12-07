@@ -1,89 +1,84 @@
 import argparse
+import json
+import re
 import sys
 
 from config import PROPERTIES_CSV, RUNTIME_STATE_JSON, LEADS_LOG, OUTBOX_LOG
-from app.data_loader import load_properties, known_locations
-from app.agent import LeadAgent
-from app.models import Customer
 from app import llm
-
-DEMO_SCENARIOS = [
-    {   # follow-ups needed, perfect-ish match
-        "customer": Customer("Rahul Sharma", "+91 99000 11111"),
-        "first": "Hi, I'm looking for a 2 BHK in Whitefield, I have a dog",
-        "replies": ["around 25k per month"],
-    },
-    {   # tight budget -> shows trade-offs / alternatives, uses lowest-load agent (now changed)
-        "customer": Customer("Ananya Gupta", "+91 99000 22222"),
-        "first": "Need a 3 BHK furnished flat in Koramangala, budget 35000",
-        "replies": [],
-    },
-]
+from app.agent import LeadAgent
+from app.data_loader import load_properties
+from app.models import Customer
+from app.terminal_ui import UserAbort, create_terminal
 
 
-def reset_state():
+def reset_state() -> None:
     for f in (RUNTIME_STATE_JSON, LEADS_LOG, OUTBOX_LOG):
         if f.exists():
             f.unlink()
     print("Runtime state reset (agent workloads back to seed values).")
 
 
-def run_demo(agent_factory):
-    for i, sc in enumerate(DEMO_SCENARIOS, 1):
-        print("\n" + "=" * 78)
-        print(f" DEMO SCENARIO {i}: {sc['customer'].name}")
-        print("=" * 78)
-        replies = list(sc["replies"])
-
-        def scripted_input(prompt: str) -> str:
-            reply = replies.pop(0) if replies else "no preference"
-            print(prompt + reply)
-            return reply
-
-        agent = agent_factory(scripted_input, lambda q: (print(q + " [auto-yes]") or True))
-        agent.run(sc["customer"], sc["first"])
+def _valid_name(text: str):
+    return True if text.strip() else "Please enter a name."
 
 
-def run_interactive(agent_factory, auto_approve: bool):
-    print("\n--- New customer enquiry ---")
-    name = input("Customer name: ").strip() or "Customer"
-    phone = input("Customer phone: ").strip() or "+91 00000 00000"
-    first = input("Customer message (e.g. '2BHK in Whitefield under 30k'): ").strip()
-
-    def approve(q: str) -> bool:
-        if auto_approve:
-            print(q + " [auto-yes]")
-            return True
-        return input(q + " [y/n]: ").strip().lower().startswith("y")
-
-    agent = agent_factory(lambda p: input(p), approve)
-    agent.run(Customer(name, phone), first)
+def _valid_phone(text: str):
+    return True if len(re.sub(r"\D", "", text)) >= 10 else "Please enter a valid phone number (at least 10 digits)."
 
 
-def main():
-    parser = argparse.ArgumentParser(description="Smart Real Estate Lead Management - backend prototype")
-    parser.add_argument("--demo", action="store_true", help="run scripted demo scenarios")
-    parser.add_argument("--auto-approve", action="store_true", help="skip admin approval prompt")
-    parser.add_argument("--reset", action="store_true", help="reset agent workloads and logs")
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Smart Real Estate - menu-driven lead management prototype")
+    parser.add_argument("--demo", action="store_true", help="scripted run: picks the first option at every menu")
+    parser.add_argument("--auto-approve", action="store_true", help="skip the admin approval prompt")
+    parser.add_argument("--reset", action="store_true", help="reset agent workloads and logs (exits unless --demo)")
+    parser.add_argument("--plain", action="store_true", help="use simple numbered menus instead of arrow-key menus")
+    parser.add_argument("--debug", action="store_true", help="show technical trace (planner decisions, LLM mode)")
+    parser.add_argument("--json", action="store_true", help="also print the client-safe recommendation payload")
     args = parser.parse_args()
 
     if args.reset:
         reset_state()
-        if not (args.demo or True):
-            return
+        if not args.demo:
+            return 0
 
-    properties = load_properties(PROPERTIES_CSV)
-    locations = known_locations(properties)
-    print(f"Loaded {len(properties)} properties across {len(locations)} locations.")
-    print(f"LLM mode: {'Groq' if llm.llm_available() else 'FALLBACK (no GROQ_API_KEY found)'}")
+    try:
+        properties, warnings = load_properties(PROPERTIES_CSV)
+    except FileNotFoundError:
+        print(f"Property data file not found: {PROPERTIES_CSV}")
+        return 1
+    for w in warnings:
+        print(f"Warning: {w}")
+    if not properties:
+        print("No usable properties found in the dataset. Nothing to recommend.")
+        return 1
 
-    def agent_factory(get_input, approve_fn):
-        return LeadAgent(properties, locations, get_input, approve_fn)
+    if args.debug:
+        print(f"[debug] loaded {len(properties)} properties; "
+              f"LLM mode: {'Groq' if llm.llm_available() else 'FALLBACK (no GROQ_API_KEY found)'}")
 
-    if args.demo:
-        run_demo(agent_factory)
-    else:
-        run_interactive(agent_factory, args.auto_approve)
+    ui = create_terminal(plain=args.plain, scripted=args.demo)
+
+    def approve(question: str) -> bool:
+        if args.auto_approve or args.demo:
+            print(f"{question} [auto-yes]")
+            return True
+        return ui.confirm(question)
+
+    agent = LeadAgent(properties, ui, approve, debug=args.debug)
+
+    try:
+        ui.heading("Welcome - let's find you a home")
+        name = ui.ask_text("Your name", validate=_valid_name)
+        phone = ui.ask_text("Your phone number", validate=_valid_phone)
+        state = agent.run(Customer(name, phone))
+    except UserAbort:
+        print("\nSession cancelled.")
+        return 130
+
+    if args.json and state.recommendations:
+        print("\n--- Client-safe recommendation payload (API shape) ---")
+        print(json.dumps(state.recommendations, indent=2, ensure_ascii=False))
+    return 0
 
 
 if __name__ == "__main__":

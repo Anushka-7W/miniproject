@@ -1,0 +1,58 @@
+"""The single place where property filtering is defined (deterministic, no LLM)."""
+from typing import Iterable, List
+
+from app.models import Property, Criterion, Answer, Requirements
+
+
+def _norm(value):
+    return value.strip().lower() if isinstance(value, str) else value
+
+
+def matches(p: Property, c: Criterion) -> bool:
+    actual = getattr(p, c.key, None)
+    if actual is None or actual == "":
+        return False
+    if c.op == "eq":
+        return _norm(actual) == _norm(c.value)
+    if c.op == "max":
+        return actual <= c.value
+    if c.op == "min":
+        return actual >= c.value
+    if c.op == "is_true":
+        return bool(actual) is True
+    return False
+
+
+def apply_criteria(properties: Iterable[Property], criteria: Iterable[Criterion]) -> List[Property]:
+    criteria = list(criteria)
+    return [p for p in properties if all(matches(p, c) for c in criteria)]
+
+
+def active_criteria(answers: Iterable[Answer]) -> List[Criterion]:
+    return [a.criterion for a in answers if a.criterion is not None]
+
+
+def filter_by_answers(properties: Iterable[Property], answers: Iterable[Answer]) -> List[Property]:
+    return apply_criteria(properties, active_criteria(answers))
+
+
+def requirements_from(criteria: Iterable[Criterion]) -> Requirements:
+    r = Requirements()
+    for c in criteria:
+        if c.key == "location":
+            r.location = c.value
+        elif c.key == "bedrooms":
+            r.bedrooms = c.value
+        elif c.key == "rent" and c.op == "max":
+            r.budget_max = c.value
+        elif c.key == "deposit" and c.op == "max":
+            r.max_deposit = c.value
+        elif c.key == "bathrooms" and c.op == "min":
+            r.bathrooms_min = c.value
+        elif c.key == "pet_friendly":
+            r.pet_friendly = True
+        elif c.key == "furnished":
+            r.furnished = c.value
+        elif c.key == "property_type":
+            r.property_type = c.value
+    return r
