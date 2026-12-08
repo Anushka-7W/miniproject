@@ -13,6 +13,8 @@ from typing import Any, Dict, List, Optional
 import config
 from app.models import CardRegistry, Match, Property
 
+SORRY = "We're sorry, we don't have what you're looking for right now."
+
 
 class ConfidentialityError(Exception):
     pass
@@ -115,6 +117,9 @@ def build_recommendations(matches: List[Match], preferences: List[str], registry
     cards = []
     for i, m in enumerate(matches):
         fields = sanitize(m.property).to_dict()
+        details = _details(fields) + [{"label": "Note", "value": t} for t in m.tradeoffs]
+        if m.in_demand:
+            details.append({"label": "Interest", "value": "Other clients are also interested in this home"})
         cards.append({
             "card_id": registry.issue(m.property.number),
             "position": i + 1,
@@ -125,22 +130,22 @@ def build_recommendations(matches: List[Match], preferences: List[str], registry
             "subtitle": fields.get("furnishing", ""),
             "summary": _summary(fields),
             "fields": fields,
-            "details": _details(fields) + [{"label": "Note", "value": t} for t in m.tradeoffs],
+            "details": details,
             "highlights": list(m.highlights),
             "tradeoffs": list(m.tradeoffs),
+            "in_demand": m.in_demand,
         })
 
-    if not cards:
-        final_status = "no_matches"
-        message = ("We couldn't find a home that fits your choices. "
-                   "One of our agents will contact you to discuss alternatives.")
-    elif status == "partial_matches":
-        final_status = "partial_matches"
-        message = f"No home matched everything you asked for. Here are the {total} closest option{'' if total == 1 else 's'}:"
-    else:
+    if cards and status == "ok":
         final_status = "ok"
         message = (f"Here {'is' if total == 1 else 'are'} {total} home{'' if total == 1 else 's'} "
                    f"that match your choices:")
+    elif cards:
+        final_status = status if status in ("partial_matches", "no_matches") else "partial_matches"
+        message = f"{SORRY} Here are some other homes you might like:"
+    else:
+        final_status = "no_matches"
+        message = f"{SORRY} Our team has saved your requirements."
 
     payload = {
         "schema_version": config.SCHEMA_VERSION,

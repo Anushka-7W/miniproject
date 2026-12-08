@@ -1,6 +1,7 @@
 """Ranking and explanations only. Filtering lives in filtering.py."""
 from typing import Any, Dict, List, Optional, Set
 
+import config
 from app.filtering import matches
 from app.models import Criterion, Match, Property
 
@@ -40,16 +41,23 @@ def _meets(p: Property, req: Dict[str, Any]) -> bool:
     return all(matches(p, c) for c in req["criteria"])
 
 
+def _demand_bucket(demand: Dict[str, int], number: str) -> int:
+    return min(demand.get(number, 0), config.PROPERTY_MAX_ACTIVE_CLAIMS)
+
+
 def rank_candidates(candidates: List[Property], criteria: List[Criterion],
                     hard: List[Dict[str, Any]], soft: List[Dict[str, Any]],
-                    stretch: Set[str], ceiling: Optional[int], top_n: int = 3) -> List[Match]:
+                    stretch: Set[str], ceiling: Optional[int], top_n: int = 3,
+                    demand: Optional[Dict[str, int]] = None) -> List[Match]:
     """Order: fewest unmet hard requirements, most soft preferences met, in-budget before
-    stretch-budget, then most affordable."""
+    stretch-budget, fewer other active enquiries, then most affordable."""
+    demand = demand or {}
     rows = []
     for p in candidates:
         unmet = [r["label"] for r in hard if not _meets(p, r)]
         hits = [r["label"] for r in soft if _meets(p, r)]
-        rows.append(((len(unmet), -len(hits), p.number in stretch, p.rent, p.number), p, unmet, hits))
+        key = (len(unmet), -len(hits), p.number in stretch, _demand_bucket(demand, p.number), p.rent, p.number)
+        rows.append((key, p, unmet, hits))
     rows.sort(key=lambda t: t[0])
 
     out: List[Match] = []
@@ -62,7 +70,30 @@ def rank_candidates(candidates: List[Property], criteria: List[Criterion],
         if is_stretch and ceiling:
             tradeoffs.append(f"Rent is Rs.{p.rent - ceiling:,} above the budget you selected")
         why = (f"rank {i}: unmet hard={len(unmet)}, soft preferences met={len(hits)}, "
-               f"stretch budget={'yes' if is_stretch else 'no'}, rent Rs.{p.rent:,}")
+               f"stretch budget={'yes' if is_stretch else 'no'}, "
+               f"other active enquiries={demand.get(p.number, 0)}, rent Rs.{p.rent:,}")
         out.append(Match(property=p, rank=i, highlights=highlights, tradeoffs=tradeoffs,
-                         soft_hits=hits, unmet=unmet, stretch=is_stretch, why=why))
+                         soft_hits=hits, unmet=unmet, stretch=is_stretch, why=why,
+                         in_demand=demand.get(p.number, 0) > 0))
+    return out
+
+
+def closest_alternatives(pool: List[Property], reqs: List[Dict[str, Any]], top_n: int = 3,
+                         demand: Optional[Dict[str, int]] = None) -> List[Match]:
+    """When nothing matches: homes meeting the most of the client's requirements."""
+    demand = demand or {}
+    rows = []
+    for p in pool:
+        unmet = [r["label"] for r in reqs if not _meets(p, r)]
+        rows.append(((len(unmet), _demand_bucket(demand, p.number), p.rent, p.number), p, unmet))
+    rows.sort(key=lambda t: t[0])
+    out: List[Match] = []
+    for i, (_, p, unmet) in enumerate(rows[:top_n], 1):
+        met = [r["label"] for r in reqs if r["label"] not in unmet]
+        out.append(Match(property=p, rank=i,
+                         highlights=[f"Matches your choice: {m}" for m in met],
+                         tradeoffs=[f"Differs from your choice: {u}" for u in unmet],
+                         unmet=unmet,
+                         why=f"alternative {i}: meets {len(met)} of {len(reqs)} requirements, rent Rs.{p.rent:,}",
+                         in_demand=demand.get(p.number, 0) > 0))
     return out

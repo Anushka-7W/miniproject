@@ -1,4 +1,6 @@
-"""The single place where property filtering is defined (deterministic, no LLM)."""
+"""The single place where property filtering is defined (deterministic, no LLM).
+Only 'filter' mode answers narrow the list; 'preference' answers rank and 'profile'
+answers are information for the agent."""
 from typing import Iterable, List
 
 from app.models import Property, Criterion, Answer, Requirements
@@ -33,7 +35,12 @@ def apply_criteria(properties: Iterable[Property], criteria: Iterable[Criterion]
 
 
 def active_criteria(answers: Iterable[Answer]) -> List[Criterion]:
-    return [a.criterion for a in answers if a.criterion is not None]
+    return [a.criterion for a in answers
+            if a.criterion is not None and getattr(a, "mode", "filter") == "filter"]
+
+
+def preference_answers(answers: Iterable[Answer]) -> List[Answer]:
+    return [a for a in answers if a.criterion is not None and getattr(a, "mode", "filter") == "preference"]
 
 
 def filter_by_answers(properties: Iterable[Property], answers: Iterable[Answer]) -> List[Property]:

@@ -1,7 +1,7 @@
-from typing import Callable
+from typing import Callable, Optional
 
 import config
-from app import allocation, comment_analysis, notifications, pipeline, recorder, store
+from app import allocation, comment_analysis, pipeline, recorder
 from app.intake import PreferenceInterview
 from app.models import Customer, LeadState
 from app.terminal_ui import BaseTerminal
@@ -14,17 +14,17 @@ def _validate_comment(text: str):
 class LeadAgent:
     """
     Agentic controller: inspects state -> decides next action -> runs it -> repeats.
-    Customer phase: adaptive menu interview -> optional comments -> deterministic search -> sanitised cards.
-    Staff phase: agent allocation -> brief -> admin approval gate -> notifications.
-    Every step is recorded for the admin dashboard.
+    Customer phase: adaptive interview (at least config.MIN_QUESTIONS questions) -> optional comments
+    -> deterministic search -> sanitised cards -> AUTOMATIC agent assignment -> one clear result.
+    There is no approval step; admins can reassign from the dashboard.
     """
 
-    def __init__(self, pool, catalog, ui: BaseTerminal, approve_fn: Callable[[str], bool],
-                 debug: bool = False):
-        self.pool = pool                  # only recommendable (available) properties
+    def __init__(self, pool, catalog, ui: BaseTerminal,
+                 approve_fn: Optional[Callable[[str], bool]] = None, debug: bool = False):
+        self.pool = pool
         self.catalog = catalog
         self.ui = ui
-        self.approve_fn = approve_fn
+        self.approve_fn = approve_fn      # kept so main.py keeps working; no longer used
         self.debug = debug
         self.interview = PreferenceInterview(ui, pool, debug=debug)
         self._staff_banner_shown = False
@@ -38,14 +38,8 @@ class LeadAgent:
             return "SEARCH_PROPERTIES"
         if not s.presented:
             return "PRESENT_RECOMMENDATIONS"
-        if s.agent is None:
-            return "SELECT_AGENT"
-        if s.brief is None:
-            return "GENERATE_BRIEF"
-        if s.approved is None:
-            return "REQUEST_ADMIN_APPROVAL"
-        if s.approved and not s.notified:
-            return "SEND_NOTIFICATIONS"
+        if not s.outcome:
+            return "ASSIGN_AGENT"
         return "DONE"
 
     def run(self, customer: Customer) -> LeadState:
@@ -87,56 +81,48 @@ class LeadAgent:
                 for n in s.recommendations["notices"]:
                     self.ui.say(f"\n  * {n}")
 
-            elif action == "SELECT_AGENT":
-                self._staff_banner()
-                try:
-                    agents = pipeline.propose_agent(s)
-                except RuntimeError as e:
-                    s.escalated = True
-                    self.ui.say(f"  {e}")
-                    recorder.save(s)
-                    return s
-                self.ui.say("Current agent workload:\n" + allocation.workload_table(agents))
-                self.ui.say(f"Proposed assignment -> {s.agent['name']} ({s.assignment_reason})")
-
-            elif action == "GENERATE_BRIEF":
-                s.brief = pipeline.make_brief(s)
-                self.ui.say("\nBrief generated:\n")
-                for ln in s.brief.splitlines():
-                    self.ui.say(f"  {ln}")
-
-            elif action == "REQUEST_ADMIN_APPROVAL":
-                recorder.save(s)         # shows as "awaiting approval" in the dashboard while the admin decides
-                question = (f"Admin: approve assigning {s.customer.name} to {s.agent['name']} "
-                            f"and send notifications?")
-                s.approved = self.approve_fn(question)
-                self.ui.say(f"Admin decision: {'APPROVED' if s.approved else 'REJECTED'}")
-                s.log("admin_decision", "approved" if s.approved else "rejected")
-                if s.approved:
-                    allocation.commit_assignment(s.agent["id"], {
-                        "customer": s.customer.name,
-                        "phone": s.customer.phone,
-                        "preferences": [f"{a.topic}: {a.label}" for a in s.answers],
-                        "requirements": s.requirements.to_dict(),
-                        "comment": s.comment_text,
-                        "matches": [m.property.number for m in s.matches]})
-                    recorder.save(s)
-                    store.add_history(s.session_ref, "auto", s.agent["id"], None,
-                                      "terminal-admin", s.assignment_reason)
-
-            elif action == "SEND_NOTIFICATIONS":
-                notifications.send_all(s)
-                s.notified = True
+            elif action == "ASSIGN_AGENT":
+                pipeline.auto_assign(s)
+                self._show_result(s)
+                self._show_staff(s)
 
             elif action == "DONE":
                 recorder.save(s)
-                if s.approved is False:
-                    self.ui.say("Lead left unassigned for admin to handle manually.")
-                else:
-                    self.ui.say("\nDone. The agent will follow up with the customer.")
+                self.ui.say("\nDone.")
                 return s
 
             recorder.save(s)
+
+    def _show_result(self, s: LeadState) -> None:
+        res = pipeline.client_assignment(s.session_ref)
+        self.ui.heading("Your result")
+        self.ui.say(res["message"])
+        agent = res.get("agent")
+        if agent:
+            self.ui.say(f"  Your agent: {agent.get('name', '')}")
+            if agent.get("phone"):
+                self.ui.say(f"  Phone:      {agent['phone']}")
+            if agent.get("email"):
+                self.ui.say(f"  Email:      {agent['email']}")
+        if res.get("next_steps"):
+            self.ui.say(res["next_steps"])
+        self.ui.say(f"{res['office']['label']}: {res['office']['map_url']}")
+
+    def _show_staff(self, s: LeadState) -> None:
+        self._staff_banner()
+        if s.agent:
+            self.ui.say(f"Auto-assigned -> {s.agent['name']}")
+            self.ui.say(f"  Reason: {s.assignment_reason}")
+            self.ui.say("Current agent workload:\n" + allocation.workload_table(allocation.load_agents()))
+            for num, others in (s.search_report.get("shared_properties") or {}).items():
+                ids = ", ".join(sorted({o["agent_id"] for o in others}))
+                self.ui.say(f"  Note: property {num} is also being handled by agent(s) {ids}")
+        else:
+            self.ui.say(f"No agent assigned (outcome: {s.outcome}). {s.assignment_reason}")
+        if s.brief:
+            self.ui.say("\nBrief:\n")
+            for ln in s.brief.splitlines():
+                self.ui.say(f"  {ln}")
 
     def _trace(self, message: str) -> None:
         if self.debug:

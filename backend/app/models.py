@@ -3,6 +3,8 @@ from dataclasses import dataclass, field, asdict
 from datetime import datetime
 from typing import Optional, List, Dict, Any
 
+NO_PREFERENCE = "No preference"
+
 
 def now_iso() -> str:
     return datetime.now().isoformat(timespec="seconds")
@@ -35,7 +37,7 @@ class Property:
     data_source: str = ""
     internal_notes: str = ""
     agent_id: str = ""
-    extras: Dict[str, str] = field(default_factory=dict)   # unmapped CSV columns (internal only)
+    extras: Dict[str, str] = field(default_factory=dict)
 
     @property
     def car_parking(self) -> bool:
@@ -68,22 +70,22 @@ class Answer:
     topic: str
     question: str
     label: str
-    criterion: Optional[Criterion] = None          # None => "No preference"
-    chosen_by: str = "rules"                       # who picked this question: "llm" or "rules"
+    criterion: Optional[Criterion] = None
+    chosen_by: str = "rules"
     candidates_before: int = 0
     candidates_after: int = 0
     options_shown: List[Dict[str, Any]] = field(default_factory=list)
-    excluded: List[str] = field(default_factory=list)   # property numbers removed by this answer (internal)
+    excluded: List[str] = field(default_factory=list)
     asked_at: str = ""
+    mode: str = "filter"          # filter (narrows) | preference (ranks) | profile (about the client)
 
     @property
     def skipped(self) -> bool:
-        return self.criterion is None
+        return self.label == NO_PREFERENCE or (self.criterion is None and self.mode != "profile")
 
 
 @dataclass
 class Requirements:
-    """Summary of the client's menu selections (messages and staff log)."""
     location: Optional[str] = None
     bedrooms: Optional[int] = None
     budget_max: Optional[int] = None
@@ -133,14 +135,15 @@ class Requirements:
 
 @dataclass
 class Match:
-    property: Property                                     # INTERNAL record
+    property: Property
     rank: int
-    highlights: List[str] = field(default_factory=list)    # client-safe reasons it fits
-    tradeoffs: List[str] = field(default_factory=list)     # client-safe differences
+    highlights: List[str] = field(default_factory=list)
+    tradeoffs: List[str] = field(default_factory=list)
     soft_hits: List[str] = field(default_factory=list)
     unmet: List[str] = field(default_factory=list)
     stretch: bool = False
-    why: str = ""                                          # INTERNAL ranking explanation
+    why: str = ""
+    in_demand: bool = False          # other active enquiries already involve this home
 
 
 class CardRegistry:
@@ -174,21 +177,22 @@ class LeadState:
     created_at: str = field(default_factory=now_iso)
     answers: List[Answer] = field(default_factory=list)
     requirements: Requirements = field(default_factory=Requirements)
-    comment_text: str = ""                                   # exactly as submitted
+    comment_text: str = ""
     comment_analysis: Optional[Dict[str, Any]] = None
     comments_done: bool = False
     candidate_count: int = 0
-    matches: List[Match] = field(default_factory=list)       # INTERNAL
+    matches: List[Match] = field(default_factory=list)
     registry: CardRegistry = field(default_factory=CardRegistry)
-    search_report: Dict[str, Any] = field(default_factory=dict)   # INTERNAL
-    recommendations: Optional[Dict[str, Any]] = None         # CLIENT-SAFE payload
+    search_report: Dict[str, Any] = field(default_factory=dict)
+    recommendations: Optional[Dict[str, Any]] = None
     preferences_done: bool = False
     searched: bool = False
     presented: bool = False
+    outcome: str = ""                # "" | agent_assigned | not_found | pending
     agent: Optional[Dict[str, Any]] = None
     assignment_reason: str = ""
     brief: Optional[str] = None
-    approved: Optional[bool] = None
+    approved: Optional[bool] = None  # kept for compatibility: True once auto-assigned
     notified: bool = False
     escalated: bool = False
     llm_log: List[Dict[str, Any]] = field(default_factory=list)
