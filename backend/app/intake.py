@@ -69,8 +69,8 @@ class PreferenceInterview:
                 return answers
 
             if self.debug:
-                self.ui.say(f"  [debug] next: {question.key} ({question.mode}, chosen by {question.chosen_by}), "
-                            f"{len(candidates)} candidates")
+                self.ui.say(f"  [debug] next: {question.key} ({question.mode}, chosen by {question.chosen_by}, "
+                            f"required={question.required}), {len(candidates)} candidates")
             if not answers:
                 self.ui.say(f"\nWe have {len(candidates)} {_homes(len(candidates))} to choose from.")
             elif question.mode == "filter":
@@ -86,7 +86,8 @@ class PreferenceInterview:
 
     def _ask(self, question: Question, can_go_back: bool):
         items = [MenuItem(option_text(o, question.mode), o, "option") for o in question.options]
-        items.append(MenuItem("No preference - skip this question", SKIP, "skip"))
+        if not question.required:
+            items.append(MenuItem("No preference - skip this question", SKIP, "skip"))
         if can_go_back:
             items.append(MenuItem("<- Go back to the previous question", BACK, "back"))
         searchable = len(question.options) > config.SEARCH_THRESHOLD

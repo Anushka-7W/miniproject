@@ -44,6 +44,9 @@ function RecCard({ card }) {
         {card.tradeoffs?.length > 0 && (
           <ul className="notes">{card.tradeoffs.slice(0, 2).map((t, i) => <li key={i}>{t}</li>)}</ul>
         )}
+        {card.in_demand && (
+          <div className="notice">Other clients are also interested in this home.</div>
+        )}
 
         {expanded && (
           <dl className="rec-details">

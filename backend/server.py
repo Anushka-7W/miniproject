@@ -13,6 +13,7 @@ from fastapi.responses import FileResponse, JSONResponse
 import config
 from app import pipeline, store
 from app.api_admin import router as admin_router
+from app.api_admin_properties import router as admin_properties_router
 from app.api_client import router as client_router
 from app.data_loader import build_catalog, load_properties
 
@@ -57,6 +58,7 @@ async def security_headers(request: Request, call_next):
 
 
 app.include_router(client_router)
+app.include_router(admin_properties_router)
 app.include_router(admin_router)
 
 _ADMIN_CSP = ("default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "

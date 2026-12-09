@@ -5,27 +5,36 @@ import { useAdmin } from './AdminContext.jsx';
 import { useLoader } from './hooks.js';
 import PropertyDialog from './PropertyDialog.jsx';
 import {
-  Avatar, Badge, BulletList, Card, ErrorNote, KV, Loading, StatusBadge, ago, money, shortAgent, when,
+  Avatar, Badge, BulletList, Card, EngagementBadge, ErrorNote, KV, Loading, StatusBadge,
+  agentContact, ago, money, shortAgent, stageLabel, when,
 } from './ui.jsx';
 
 const MODE_LABELS = { hard: 'Hard filter', soft: 'Ranking only', none: 'Not applied' };
+const ANSWER_MODE = { filter: 'narrows list', preference: 'ranks homes', profile: 'for the agent' };
 
-function AssignForm({ detail, onDone }) {
-  const firstFree = detail.agents.find((a) => a.available && a.id !== detail.summary.agent_id);
+function AssignForm({ detail, agents, onDone }) {
+  const current = detail.summary.agent_id;
+  const firstFree = agents.find((a) => a.available !== false && a.id !== current);
   const [agentId, setAgentId] = useState(firstFree ? firstFree.id : '');
   const [reason, setReason] = useState('');
-  const [error, setError] = useState('');
+  const [msg, setMsg] = useState(null);
   const [busy, setBusy] = useState(false);
 
   async function submit() {
     setBusy(true);
-    setError('');
+    setMsg(null);
     try {
-      await adminApi.assign(detail.summary.session_ref, { agent_id: agentId, reason });
+      const res = await adminApi.assign(detail.summary.session_ref, { agent_id: agentId, reason });
       setReason('');
+      setMsg({
+        bad: !!res.warning,
+        text: res.unchanged
+          ? 'That agent is already assigned.'
+          : res.warning || 'Agent assigned. The client portal will show them within about 15 seconds.',
+      });
       onDone();
     } catch (e) {
-      setError(e.message);
+      setMsg({ bad: true, text: e.message });
     } finally {
       setBusy(false);
     }
@@ -35,41 +44,36 @@ function AssignForm({ detail, onDone }) {
     <div style={{ marginTop: 10 }}>
       <div className="bar">
         <select className="select" value={agentId} onChange={(e) => setAgentId(e.target.value)} aria-label="Agent">
-          {detail.agents.map((a) => (
-            <option key={a.id} value={a.id} disabled={!a.available}>
-              {shortAgent(a.name)} ({a.active_leads} leads{a.available ? '' : ', unavailable'})
+          {agents.map((a) => (
+            <option key={a.id} value={a.id} disabled={a.available === false}>
+              {shortAgent(a.name)} ({a.active_leads}/{a.capacity}{a.available === false ? ', unavailable' : ''})
             </option>
           ))}
         </select>
         <input className="input" maxLength={300} placeholder="Reason (optional)" value={reason}
           onChange={(e) => setReason(e.target.value)} aria-label="Reason" />
         <button className="btn primary" disabled={busy || !agentId} onClick={submit}>
-          {detail.assigned_agent ? 'Reassign' : 'Assign'}
+          {current ? 'Reassign' : 'Assign'}
         </button>
       </div>
-      <ErrorNote message={error} />
+      {msg && <p className={msg.bad ? 'error-text' : 'muted small'}>{msg.text}</p>}
     </div>
   );
 }
 
-function FollowUpForm({ detail, onDone }) {
-  const initial = !!detail.admin.followed_up_at;
-  const [status, setStatus] = useState('');
-  const [followed, setFollowed] = useState(initial);
+function ManageForm({ detail, onDone }) {
+  const ref = detail.summary.session_ref;
+  const status = detail.summary.status;
   const [note, setNote] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const adm = detail.admin || {};
 
-  async function save() {
+  async function doit(fn) {
     setBusy(true);
     setError('');
-    const body = { note };
-    if (status) body.status = status;
-    if (followed !== initial) body.followed_up = followed;
     try {
-      await adminApi.update(detail.summary.session_ref, body);
-      setNote('');
-      setStatus('');
+      await fn();
       onDone();
     } catch (e) {
       setError(e.message);
@@ -78,25 +82,41 @@ function FollowUpForm({ detail, onDone }) {
     }
   }
 
+  const followUp = () => doit(async () => { await adminApi.followUp(ref, note); setNote(''); });
+  const change = (s, question) => {
+    if (question && !window.confirm(question)) return;
+    return doit(() => adminApi.setStatus(ref, s));
+  };
+
   return (
     <>
-      <div className="bar">
-        <select className="select" value={status} onChange={(e) => setStatus(e.target.value)} aria-label="Change status">
-          <option value="">Keep status</option>
-          <option value="recommended">Recommended</option>
-          <option value="unassigned">Unassigned</option>
-          <option value="closed">Close enquiry</option>
-        </select>
-        <label style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-          <input type="checkbox" checked={followed} onChange={(e) => setFollowed(e.target.checked)} />
-          Followed up
-        </label>
+      {adm.followed_up_at && (
+        <p className="muted small" style={{ marginBottom: 8 }}>
+          Followed up {ago(adm.followed_up_at)} by {adm.followed_up_by}
+          {adm.follow_up_note ? `: ${adm.follow_up_note}` : ''}
+        </p>
+      )}
+      <textarea className="textarea" rows={2} maxLength={500} value={note}
+        placeholder="Follow-up note (internal, never shown to the client)" onChange={(e) => setNote(e.target.value)} />
+      <div className="bar" style={{ marginTop: 8 }}>
+        <button className="btn primary small" disabled={busy} onClick={followUp}>Mark followed up</button>
+        {status === 'closed' ? (
+          <button className="btn small" disabled={busy} onClick={() => change('reopen')}>Reopen</button>
+        ) : (
+          <>
+            {detail.summary.agent_id && (
+              <button className="btn small" disabled={busy}
+                onClick={() => change('unassigned', 'Remove the agent from this enquiry and release its homes?')}>
+                Unassign
+              </button>
+            )}
+            <button className="btn small" disabled={busy}
+              onClick={() => change('closed', 'Close this enquiry and release its homes?')}>
+              Close enquiry
+            </button>
+          </>
+        )}
       </div>
-      <textarea className="textarea" rows={2} maxLength={1000} value={note}
-        placeholder="Internal note (never shown to the client)" onChange={(e) => setNote(e.target.value)} />
-      <p style={{ marginTop: 8 }}>
-        <button className="btn primary small" disabled={busy} onClick={save}>Save</button>
-      </p>
       <ErrorNote message={error} />
     </>
   );
@@ -163,17 +183,24 @@ function CommentAnalysis({ an }) {
   );
 }
 
-function HomeCard({ p, m, onOpen }) {
+function HomeCard({ m, onOpen }) {
+  const p = m.property;
+  if (!p) return null;
+  const others = m.other_enquiries || [];
+  const names = [...new Set(others.map((o) => shortAgent(o.agent_name)))];
   return (
     <button className="home-card" onClick={() => onOpen(p.number)}>
       <div className="home-top">
         <span className="rank">#{m.rank}</span>
         <span className="muted">{p.number}</span>
-        {p.is_sample_data && <Badge>sample</Badge>}
       </div>
       <div className="home-title">{p.bedrooms} BHK {p.property_type}</div>
       <div className="muted small">{p.location}</div>
       <div className="home-rent">{money(p.rent)}<small> /mo</small></div>
+      <EngagementBadge engagement={p.engagement} />
+      {m.shared_with_other_agent && (
+        <span className="tag warn">Also with {names.join(', ')}</span>
+      )}
       <div className="chips-inline">
         {(m.highlights || []).slice(0, 2).map((h, i) => <span className="tag" key={i}>{h}</span>)}
         {(m.tradeoffs || []).length > 0 && (
@@ -184,15 +211,25 @@ function HomeCard({ p, m, onOpen }) {
   );
 }
 
-function SummaryTab({ d, canEdit, reload, openProperty, goAudit }) {
-  const x = d.data;
+function portalText(s, ag) {
+  if (s.status === 'assigned') return `Client sees: "Agent assigned" with ${shortAgent(ag?.name) || 'the agent'}'s name, contact details and the office link.`;
+  if (s.outcome === 'not_found') return 'Client sees: the sorry message with alternative homes. Assign an agent to change this.';
+  if (s.outcome === 'pending' || s.stage === 'awaiting_agent') return 'Client sees: "an agent will be assigned shortly".';
+  if (s.status === 'in_progress') return 'Client has not finished the questions yet.';
+  return 'No agent is attached, so the client sees no agent details.';
+}
+
+function SummaryTab({ d, agents, canEdit, reload, openProperty, goAudit }) {
+  const x = d.record;
+  const s = d.summary;
   const an = (x.comment || {}).analysis;
   const answers = x.answers || [];
-  const chosen = answers.filter((a) => a.criterion);
-  const skipped = answers.filter((a) => !a.criterion);
+  const chosen = answers.filter((a) => a.criterion && (a.mode || 'filter') === 'filter');
+  const skipped = answers.filter((a) => a.label === 'No preference');
   const ag = d.assigned_agent;
-  const prop = d.proposed_agent;
+  const contact = agentContact(ag);
   const flagged = an ? an.items.filter((i) => i.status !== 'confirmed').length + an.contradictions.length : 0;
+  const last = d.history[0];
 
   return (
     <div className="detail-grid">
@@ -203,6 +240,19 @@ function SummaryTab({ d, canEdit, reload, openProperty, goAudit }) {
             {chosen.map((a, i) => <span className="tag" key={i}><em>{a.topic}</em>{a.label}</span>)}
             {skipped.map((a, i) => <span className="tag mute" key={`s${i}`}>{a.topic}: any</span>)}
           </div>
+
+          {(s.preference_answers.length > 0 || s.profile_answers.length > 0) && (
+            <div style={{ marginTop: 12 }}>
+              {s.preference_answers.length > 0 && (
+                <p className="small"><span className="muted">Ranking preferences: </span>
+                  {s.preference_answers.map((t, i) => <span className="tag" key={i} style={{ marginRight: 4 }}>{t}</span>)}</p>
+              )}
+              {s.profile_answers.length > 0 && (
+                <p className="small" style={{ marginTop: 6 }}><span className="muted">About the client: </span>
+                  {s.profile_answers.map((t, i) => <span className="tag mute" key={i} style={{ marginRight: 4 }}>{t}</span>)}</p>
+              )}
+            </div>
+          )}
 
           {x.comment?.original && (
             <div style={{ marginTop: 14 }}>
@@ -229,15 +279,12 @@ function SummaryTab({ d, canEdit, reload, openProperty, goAudit }) {
           )}
         </Card>
 
-        <Card title={`Recommended homes (${d.matched_properties.length})`}>
-          {d.matched_properties.length === 0 ? (
+        <Card title={`Recommended homes (${d.matches.length})`}>
+          {d.matches.length === 0 ? (
             <p className="muted">No homes were recommended.</p>
           ) : (
             <div className="hscroll">
-              {d.matched_properties.map((p) => {
-                const m = (x.matches || []).find((z) => z.property_number === p.number) || {};
-                return <HomeCard key={p.number} p={p} m={m} onOpen={openProperty} />;
-              })}
+              {d.matches.map((m) => <HomeCard key={m.property_number} m={m} onOpen={openProperty} />)}
             </div>
           )}
         </Card>
@@ -257,43 +304,51 @@ function SummaryTab({ d, canEdit, reload, openProperty, goAudit }) {
               <Avatar name={ag.name} size={40} />
               <div>
                 <b>{ag.name}</b>
-                <div className="muted small">{ag.phone}</div>
-                <div className="muted small">{ag.email}</div>
+                <div className="muted small">{contact.phone}</div>
+                <div className="muted small">{contact.email}</div>
               </div>
             </div>
           ) : (
-            <p className="muted">
-              Not assigned yet{prop ? `. System suggests ${shortAgent(prop.name)}.` : '.'}
+            <p className="muted">No agent assigned.</p>
+          )}
+          {last && (
+            <p className="muted small">
+              {last.kind === 'auto' ? 'Assigned automatically' : `Assigned by ${last.by_user}`} {ago(last.at)}.
             </p>
           )}
           {x.assignment_reason && <p className="muted small">{x.assignment_reason}</p>}
-          {canEdit && d.can_assign && <AssignForm key={d.summary.agent_id || 'none'} detail={d} onDone={reload} />}
+          <p className="small" style={{ marginTop: 8 }}>{portalText(s, ag)}</p>
+          {canEdit && agents.length > 0 && (
+            <AssignForm key={`${s.agent_id || 'none'}-${agents.length}`} detail={d} agents={agents} onDone={reload} />
+          )}
         </Card>
 
-        <Card title="Follow-up and notes">
-          {canEdit && <FollowUpForm key={d.admin.followed_up_at || 'none'} detail={d} onDone={reload} />}
-          <BulletList items={d.admin.notes || []} render={(n) => (
-            <><span className="muted">{ago(n.at)} {n.by}:</span> {n.text}</>
-          )} />
-        </Card>
+        {canEdit && (
+          <Card title="Follow-up and status">
+            <ManageForm key={d.admin.followed_up_at || 'none'} detail={d} onDone={reload} />
+          </Card>
+        )}
       </div>
     </div>
   );
 }
 
 function AuditTab({ d }) {
-  const x = d.data;
+  const x = d.record;
   const sr = x.search_report || {};
   const excluded = (sr.excluded_by_comment_filters || []).map(
     (e) => `${e.property} (failed: ${e.failed.join(', ')})`
   );
+  const shared = Object.entries(sr.shared_properties || {}).map(
+    ([n, cl]) => `${n}: also with ${[...new Set(cl.map((c) => c.agent_id))].join(', ')}`
+  );
   return (
     <>
-      <Card title="Menu selections">
+      <Card title="Questions and answers">
         <div className="table-wrap">
           <table>
             <thead>
-              <tr><th>#</th><th>Topic</th><th>Answer</th><th>Question by</th><th>Properties</th><th>Options shown</th><th>Excluded</th></tr>
+              <tr><th>#</th><th>Topic</th><th>Answer</th><th>Effect</th><th>Question by</th><th>Homes</th><th>Options shown</th></tr>
             </thead>
             <tbody>
               {(x.answers || []).length === 0 && <tr><td colSpan="7" className="muted">No answers yet</td></tr>}
@@ -301,11 +356,11 @@ function AuditTab({ d }) {
                 <tr key={i}>
                   <td>{i + 1}</td>
                   <td>{a.topic}</td>
-                  <td>{a.criterion ? a.label : <Badge>no preference</Badge>}</td>
+                  <td>{a.label === 'No preference' ? <Badge>no preference</Badge> : a.label}</td>
+                  <td className="muted">{ANSWER_MODE[a.mode || 'filter']}</td>
                   <td>{a.chosen_by}</td>
                   <td>{a.candidates_before} &rarr; {a.candidates_after}</td>
-                  <td className="muted">{(a.options_shown || []).map((o) => `${o.label} (${o.count})`).join('; ')}</td>
-                  <td className="muted">{(a.excluded || []).length ? a.excluded.join(', ') : '-'}</td>
+                  <td className="muted">{(a.options_shown || []).map((o) => o.label).join('; ')}</td>
                 </tr>
               ))}
             </tbody>
@@ -320,15 +375,18 @@ function AuditTab({ d }) {
       <div className="two-col">
         <Card title="Search and filtering">
           <KV rows={[
+            ['Status', sr.status],
             ['Pool', sr.pool_size],
             ['After menu selections', sr.after_menu_selections],
+            ['Ranking-only answers', <BulletList items={sr.preference_answers_used_for_ranking} />],
             ['Hard comment requirements', <BulletList items={sr.hard_comment_requirements} />],
             ['Soft comment preferences', <BulletList items={sr.soft_comment_preferences} />],
             ['After hard comment filters', sr.after_hard_comment_filters],
             ['Budget stretch ceiling', sr.stretch_ceiling ? money(sr.stretch_ceiling) : 'none'],
-            ['Status', sr.status],
-            ['Ranking rule', sr.ranking_rule],
+            ['Skipped (at capacity)', <BulletList items={sr.skipped_at_capacity} />],
+            ['Shared with other agents', <BulletList items={shared} />],
             ['Excluded by comment filters', <BulletList items={excluded} />],
+            ['Ranking rule', sr.ranking_rule],
           ]} />
         </Card>
 
@@ -350,7 +408,23 @@ function AuditTab({ d }) {
                   <tr key={h.id}>
                     <td>{when(h.at)}</td><td>{h.kind}</td>
                     <td>{h.previous_agent_id || '-'} &rarr; {h.agent_id}</td>
-                    <td>{h.by_user}</td><td>{h.reason}</td>
+                    <td>{h.by_user}</td><td className="muted">{h.reason}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <p style={{ marginTop: 12 }}><b>Property claims</b></p>
+          <div className="table-wrap">
+            <table>
+              <thead><tr><th>Property</th><th>Agent</th><th>Since</th><th>Released</th></tr></thead>
+              <tbody>
+                {d.claims.length === 0 && <tr><td colSpan="4" className="muted">None</td></tr>}
+                {d.claims.map((c) => (
+                  <tr key={c.id}>
+                    <td>{c.property_number}</td><td>{c.agent_id}</td>
+                    <td>{when(c.created_at)}</td>
+                    <td>{c.released_at ? when(c.released_at) : <Badge tone="ok">active</Badge>}</td>
                   </tr>
                 ))}
               </tbody>
@@ -378,6 +452,8 @@ export default function EnquiryDetail() {
   const [tab, setTab] = useState('summary');
   const [propNumber, setPropNumber] = useState(null);
   const { data: d, error, loading, reload } = useLoader(() => adminApi.enquiry(ref), [ref], 5000);
+  const ag = useLoader(() => adminApi.agents(), [], 15000);
+  const agents = ag.data?.agents || [];
 
   if (loading && !d) return <Loading />;
   if (!d) {
@@ -390,7 +466,7 @@ export default function EnquiryDetail() {
   }
 
   const s = d.summary;
-  const ag = d.assigned_agent;
+  const assigned = d.assigned_agent;
 
   return (
     <>
@@ -406,17 +482,17 @@ export default function EnquiryDetail() {
               <div className="muted">{s.customer_phone} &middot; {s.session_ref}</div>
               <div className="head-meta">
                 <StatusBadge status={s.status} />
-                <Badge>{s.stage}</Badge>
+                <Badge>{stageLabel(s.stage)}</Badge>
                 {s.needs_review && <Badge tone="warn">comment needs review</Badge>}
                 <span className="muted small">Created {ago(s.created_at)} &middot; updated {ago(s.updated_at)}</span>
               </div>
             </div>
           </div>
           <div>
-            {ag ? (
+            {assigned ? (
               <div className="agent-line" style={{ margin: 0 }}>
-                <Avatar name={ag.name} />
-                <div><b>{shortAgent(ag.name)}</b><div className="muted small">assigned agent</div></div>
+                <Avatar name={assigned.name} />
+                <div><b>{shortAgent(assigned.name)}</b><div className="muted small">assigned agent</div></div>
               </div>
             ) : <span className="muted">No agent yet</span>}
           </div>
@@ -429,8 +505,8 @@ export default function EnquiryDetail() {
       </div>
 
       {tab === 'summary' ? (
-        <SummaryTab d={d} canEdit={canEdit} reload={reload} openProperty={setPropNumber}
-          goAudit={() => setTab('audit')} />
+        <SummaryTab d={d} agents={agents} canEdit={canEdit} reload={reload}
+          openProperty={setPropNumber} goAudit={() => setTab('audit')} />
       ) : (
         <AuditTab d={d} />
       )}

@@ -37,8 +37,11 @@ def _claims_by_property(exclude_ref: Optional[str] = None) -> Dict[str, List[Dic
 
 
 def _preference_requirements(s: LeadState) -> List[Dict[str, Any]]:
-    return [{"label": f"{a.topic}: {a.label}", "criteria": [a.criterion], "mode": "soft", "key": a.key}
-            for a in filtering.preference_answers(s.answers)]
+    reqs = []
+    for a in filtering.preference_answers(s.answers):
+        label = a.topic if a.label.startswith("Yes, I'd prefer") else f"{a.topic}: {a.label}"
+        reqs.append({"label": label, "criteria": [a.criterion], "mode": "soft", "key": a.key})
+    return reqs
 
 
 def search(s: LeadState, pool: List[Property]) -> None:
@@ -124,26 +127,27 @@ def present(s: LeadState) -> None:
 
 
 def auto_assign(s: LeadState) -> Optional[Dict[str, Any]]:
-    """Assigns an agent automatically when the client's choices were matched.
-    No match -> outcome 'not_found' (admin can still assign later from the dashboard)."""
+    """Always tries to assign an agent.
+    - Matched: best-fit agent (continuity > listed agent > area), kept within a fair workload band.
+    - No match: the available agent with the LIGHTEST workload, so the client can still connect
+      with the team. The enquiry keeps outcome 'not_found' for the admin."""
     status = s.search_report.get("status")
-    if status != "ok" or not s.matches:
-        s.outcome = "not_found"
-        s.assignment_reason = "No home matched all of the client's requirements; alternatives were suggested."
+    matched = status == "ok" and bool(s.matches)
+    if not matched:
         s.log("no_match", f"search status={status}")
-        recorder.save(s)
-        return None
+    nums = [m.property.number for m in s.matches] if matched else []
 
-    nums = [m.property.number for m in s.matches]
     with _ASSIGN_LOCK:
         agents = allocation.load_agents()
         claims = _claims_by_property(exclude_ref=s.session_ref)
-        ctx = {
-            "property_numbers": nums,
-            "responsible": {m.property.number: m.property.agent_id for m in s.matches},
-            "claims": {n: [c["agent_id"] for c in v] for n, v in claims.items()},
-            "location": s.requirements.location,
-        }
+        ctx: Dict[str, Any] = {}
+        if matched:
+            ctx = {
+                "property_numbers": nums,
+                "responsible": {m.property.number: m.property.agent_id for m in s.matches},
+                "claims": {n: [c["agent_id"] for c in v] for n, v in claims.items()},
+                "location": s.requirements.location,
+            }
         try:
             s.agent = allocation.pick_agent(agents, ctx)
         except RuntimeError as e:
@@ -153,13 +157,20 @@ def auto_assign(s: LeadState) -> Optional[Dict[str, Any]]:
             s.log("assignment_escalated", str(e))
             recorder.save(s)
             return None
-        s.assignment_reason = allocation.explain_choice(agents, s.agent, ctx)
+
+        reason = allocation.explain_choice(agents, s.agent, ctx)
+        if not matched:
+            reason = ("No home matched all requirements, so the available agent with the lightest "
+                      "workload was assigned. " + reason)
+        s.assignment_reason = reason
         s.approved = True
-        s.outcome = "agent_assigned"
-        shared = {n: [c for c in claims.get(n, []) if c["agent_id"] != s.agent["id"]] for n in nums}
-        s.search_report["shared_properties"] = {n: v for n, v in shared.items() if v}
+        s.outcome = "agent_assigned" if matched else "not_found"
+        if matched:
+            shared = {n: [c for c in claims.get(n, []) if c["agent_id"] != s.agent["id"]] for n in nums}
+            s.search_report["shared_properties"] = {n: v for n, v in shared.items() if v}
         recorder.save(s)                                     # assigned_agent_id -> workload
-        store.set_claims(s.session_ref, s.agent["id"], nums)
+        if nums:
+            store.set_claims(s.session_ref, s.agent["id"], nums)
         store.add_history(s.session_ref, "auto", s.agent["id"], None, "system", s.assignment_reason)
         allocation.commit_assignment(s.agent["id"], {
             "session_ref": s.session_ref,
@@ -169,9 +180,10 @@ def auto_assign(s: LeadState) -> Optional[Dict[str, Any]]:
             "requirements": s.requirements.to_dict(),
             "comment": s.comment_text,
             "matches": nums,
+            "no_match": not matched,
         })
 
-    s.log("auto_assigned", f"{s.agent['id']}: {s.assignment_reason}")
+    s.log("auto_assigned" if matched else "no_match_assigned", f"{s.agent['id']}: {s.assignment_reason}")
     s.brief = make_brief(s)
     try:
         notifications.send_all(s)
@@ -185,39 +197,54 @@ def auto_assign(s: LeadState) -> Optional[Dict[str, Any]]:
 def client_assignment(session_ref: str) -> Dict[str, Any]:
     """Client-safe result block. Read from the database so admin reassignments show up."""
     result: Dict[str, Any] = {
-        "outcome": "in_progress", "message": "", "agent": None, "next_steps": "",
+        "outcome": "in_progress", "matched": None, "message": "", "agent": None, "next_steps": "",
         "office": {"label": config.OFFICE_LABEL, "map_url": config.OFFICE_MAP_URL},
         "poll_after_ms": config.CLIENT_POLL_INTERVAL_MS,
     }
     e = store.get_enquiry(session_ref)
     if not e:
         return result
+    data = e["data"]
+    outcome = data.get("outcome")
     contact = allocation.public_contact(allocation.get_agent(e["assigned_agent_id"]))
+
     if contact:
-        result.update(
-            outcome="agent_assigned",
-            agent=contact,
-            message="Agent assigned - they will contact you soon.",
-            next_steps=(f"{contact['name']} will reach out {config.AGENT_CONTACT_WINDOW} to talk through your "
-                        "shortlist and arrange property visits. You can also call or email them directly, "
-                        "or drop by our office."),
-        )
+        name = contact["name"]
+        if outcome == "not_found":
+            result.update(
+                outcome="agent_assigned", matched=False, agent=contact,
+                message=(f"{client_view.SORRY} Would you like to connect with our team? "
+                         f"We've assigned {name} to help you."),
+                next_steps=(f"{name} will reach out {config.AGENT_CONTACT_WINDOW} to understand what you need "
+                            "and look at similar homes or upcoming listings. You can also call or email them "
+                            "directly, or visit our office."),
+            )
+        else:
+            result.update(
+                outcome="agent_assigned", matched=True, agent=contact,
+                message="Agent assigned - they will contact you soon.",
+                next_steps=(f"{name} will reach out {config.AGENT_CONTACT_WINDOW} to talk through your "
+                            "shortlist and arrange property visits. You can also call or email them directly, "
+                            "or drop by our office."),
+            )
         return result
-    outcome = e["data"].get("outcome")
-    if outcome == "not_found":
-        result.update(
-            outcome="not_found",
-            message="We're sorry, we don't have what you're looking for right now. "
-                    "Here are some other homes you might like.",
-            next_steps="We've saved your requirements. If any of these homes interest you, or you'd like "
-                       "help finding something similar, visit our office and our team will help.",
-        )
-    elif outcome == "pending":
-        result.update(
-            outcome="pending",
-            message="Thank you! Your shortlist is saved and an agent will be assigned to you shortly.",
-            next_steps="You'll see your agent's details here as soon as they are assigned.",
-        )
+
+    if outcome in ("not_found", "pending"):
+        no_match = outcome == "not_found" or (data.get("search_report") or {}).get("status") != "ok"
+        if no_match:
+            result.update(
+                outcome="pending", matched=False,
+                message=(f"{client_view.SORRY} Would you like to connect with our team? "
+                         "An agent will be assigned to you shortly."),
+                next_steps="We've saved your requirements. You'll see your agent's details here as soon as "
+                           "they are assigned, or you can visit our office.",
+            )
+        else:
+            result.update(
+                outcome="pending", matched=True,
+                message="Thank you! Your shortlist is saved and an agent will be assigned to you shortly.",
+                next_steps="You'll see your agent's details here as soon as they are assigned.",
+            )
     return result
 
 
@@ -258,7 +285,10 @@ def make_brief(s: LeadState) -> str:
             lines.append("About the client: " + ", ".join(facts["about_the_client"]))
         if facts["no_preference_on"]:
             lines.append("Flexible On: " + ", ".join(facts["no_preference_on"]))
-        lines.append("Talking Points: confirm budget flexibility, schedule property visits.")
+        if s.outcome == "not_found":
+            lines.append("Talking Points: no exact match - discuss alternatives, upcoming listings and flexibility.")
+        else:
+            lines.append("Talking Points: confirm budget flexibility, schedule property visits.")
         text = "\n".join(lines)
     if a:
         extra = ["", "Client comment (verbatim): " + a["original_comment"]]

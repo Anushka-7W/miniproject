@@ -243,7 +243,7 @@ export default function ChatPage() {
                 <p>All set{firstName ? `, ${firstName}` : ''}! I have passed your requirements to our team.</p>
               </Bubble>
               <div className="interaction">
-                <AckCard name={name} />
+                <AckCard name={name} token={token} initial={recs.assignment} />
                 <div><button className="btn" onClick={restart}>Start a new search</button></div>
               </div>
             </>

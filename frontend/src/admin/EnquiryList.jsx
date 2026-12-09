@@ -3,12 +3,12 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import { adminApi } from '../api/adminApi.js';
 import { useDebounced, useLoader } from './hooks.js';
 import {
-  Avatar, Badge, Card, ErrorNote, Loading, PageHead, StatusBadge, ago, requirementText, shortAgent,
+  Avatar, Badge, Card, ErrorNote, Loading, PageHead, StatusBadge, ago, requirementText, shortAgent, stageLabel,
 } from './ui.jsx';
 
 const VIEWS = {
   all: { label: 'All', fn: () => true },
-  needs_agent: { label: 'Needs agent', fn: (i) => ['recommended', 'pending_approval', 'unassigned'].includes(i.status) },
+  needs_agent: { label: 'Needs agent', fn: (i) => ['unassigned', 'recommended', 'pending_approval'].includes(i.status) },
   assigned: { label: 'Assigned', fn: (i) => i.status === 'assigned' },
   followup: { label: 'Follow-up due', fn: (i) => i.status === 'assigned' && !i.followed_up },
   review: { label: 'Comment review', fn: (i) => i.needs_review },
@@ -24,7 +24,6 @@ export default function EnquiryList() {
   const navigate = useNavigate();
 
   const list = useLoader(() => adminApi.enquiries({ q: dq.trim() }), [dq], 5000);
-  const agents = useLoader(() => adminApi.agents(), [], 30000);
 
   const items = list.data?.items || [];
   const counts = useMemo(
@@ -32,12 +31,11 @@ export default function EnquiryList() {
     [items]
   );
   const rows = items.filter(VIEWS[view].fn);
-  const nameOf = (id) => shortAgent(((agents.data?.items || []).find((a) => a.id === id) || {}).name) || id;
 
   return (
     <>
-      <PageHead title="Enquiries" sub="Click a row for the summary. Full audit detail is inside each enquiry.">
-        <input className="input" style={{ minWidth: 220 }} placeholder="Search name, phone, area, comment"
+      <PageHead title="Enquiries" sub="Agents are assigned automatically. Click a row for the summary and to reassign.">
+        <input className="input" style={{ minWidth: 220 }} placeholder="Search name, phone, area, comment, agent"
           value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search enquiries" />
       </PageHead>
 
@@ -60,11 +58,12 @@ export default function EnquiryList() {
                   <th>Looking for</th>
                   <th>Status</th>
                   <th className="hide-sm">Agent</th>
+                  <th className="hide-sm">Homes</th>
                   <th className="hide-sm">Updated</th>
                 </tr>
               </thead>
               <tbody>
-                {rows.length === 0 && <tr><td colSpan="5" className="muted">No enquiries in this view</td></tr>}
+                {rows.length === 0 && <tr><td colSpan="6" className="muted">No enquiries in this view</td></tr>}
                 {rows.map((i) => (
                   <tr key={i.session_ref} className="click" title={i.session_ref}
                     onClick={() => navigate(`/admin/enquiries/${i.session_ref}`)}>
@@ -80,18 +79,21 @@ export default function EnquiryList() {
                     <td>
                       {requirementText(i) || <span className="muted">Still choosing</span>}
                       <span className="sub">
-                        {i.comment && <span title={i.comment}>&#128172; comment{' '}</span>}
+                        {i.questions_asked} question{i.questions_asked === 1 ? '' : 's'}
+                        {i.comment && <span title={i.comment}> &middot; &#128172; comment </span>}
                         {i.needs_review && <Badge tone="warn">review</Badge>}
                       </span>
                     </td>
                     <td>
                       <StatusBadge status={i.status} />
-                      <span className="sub">{i.stage}</span>
+                      <span className="sub">{stageLabel(i.stage)}</span>
                     </td>
                     <td className="hide-sm">
-                      {i.agent_id ? nameOf(i.agent_id)
-                        : i.proposed_agent ? <span className="muted">suggested: {nameOf(i.proposed_agent)}</span>
-                        : <span className="muted">-</span>}
+                      {i.agent_name ? shortAgent(i.agent_name) : <span className="muted">-</span>}
+                    </td>
+                    <td className="hide-sm">
+                      {i.recommended.length === 0 ? <span className="muted">-</span>
+                        : <span className="muted">{i.recommended.join(', ')}</span>}
                     </td>
                     <td className="hide-sm muted">{ago(i.updated_at)}</td>
                   </tr>

@@ -1,5 +1,12 @@
 """Admin API. EVERY route except /login depends on a server-side session (auth.current_admin).
-Mutating routes also require the 'admin' role and the CSRF header."""
+Mutating routes also require the 'admin' role and the CSRF header.
+
+Response shapes match the React dashboard:
+  /agents      -> {items, agents}
+  /enquiries/X -> {summary, data, record, admin, agents, assigned_agent, proposed_agent,
+                   matched_properties, matches, history, claims, can_assign}
+  /catalog     -> locations, property_types, availability, furnished, furnishing, bedrooms, amenities
+"""
 from dataclasses import asdict
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Literal, Optional
@@ -32,6 +39,12 @@ class StatusIn(BaseModel):
 
 class FollowUpIn(BaseModel):
     note: str = Field(default="", max_length=500)
+
+
+class UpdateIn(BaseModel):
+    status: Optional[Literal["recommended", "unassigned", "closed"]] = None
+    followed_up: Optional[bool] = None
+    note: str = Field(default="", max_length=1000)
 
 
 def _now() -> str:
@@ -140,6 +153,20 @@ def _get_enquiry_or_404(ref: str) -> Dict[str, Any]:
     return e
 
 
+def _claim_numbers(e: Dict[str, Any]) -> List[str]:
+    """Homes an enquiry 'holds'. A no-match enquiry only has alternatives, which are not claimed."""
+    if e["data"].get("outcome") == "not_found":
+        return []
+    return [m["property_number"] for m in e["data"].get("matches", [])]
+
+
+def _with_note(admin: Dict[str, Any], user: dict, text: str) -> List[Dict[str, str]]:
+    notes = list(admin.get("notes") or [])
+    if text:
+        notes.append({"at": _now(), "by": user["username"], "text": text})
+    return notes
+
+
 # ------------------------------------------------------------------ overview
 @router.get("/overview")
 def overview(request: Request, user: dict = Depends(auth.current_admin)):
@@ -148,6 +175,8 @@ def overview(request: Request, user: dict = Depends(auth.current_admin)):
     agents = allocation.load_agents()
     claims = _claims_map()
     cutoff = datetime.now() - timedelta(hours=24)
+    review = sum(1 for e in enq
+                 if ((e["data"].get("comment") or {}).get("analysis") or {}).get("needs_admin_review"))
     return {
         "total_enquiries": len(enq),
         "new_enquiries_24h": sum(1 for e in enq if datetime.fromisoformat(e["created_at"]) >= cutoff),
@@ -164,8 +193,8 @@ def overview(request: Request, user: dict = Depends(auth.current_admin)):
                                     if e["status"] == "assigned" and e["assigned_agent_id"]}),
         "unassigned_enquiries": sum(1 for e in enq if e["status"] == "unassigned"),
         "awaiting_follow_up": sum(1 for e in enq if e["status"] == "assigned" and not e["admin"].get("followed_up_at")),
-        "needs_review": sum(1 for e in enq
-                            if ((e["data"].get("comment") or {}).get("analysis") or {}).get("needs_admin_review")),
+        "needs_review": review,
+        "enquiries_needing_comment_review": review,
     }
 
 
@@ -191,26 +220,46 @@ def enquiry(request: Request, ref: str = Path(..., pattern=REF_PATTERN), user: d
     by_id = {a["id"]: a for a in agents}
     props = {p.number: p for p in request.app.state.properties}
     claims = _claims_map()
-    matches = []
+
+    matches, matched_properties = [], []
     for m in e["data"].get("matches", []):
         p = props.get(m["property_number"])
         cl = claims.get(m["property_number"], [])
         others = [c for c in cl if c["session_ref"] != ref]
+        full = _property_full(p, cl, by_id) if p else None
+        if full:
+            full["is_sample_data"] = str(p.data_source).upper().startswith("SYNTHETIC")
+            matched_properties.append(full)
         matches.append({
             **m,
-            "property": _property_full(p, cl, by_id) if p else None,
+            "property": full,
             "other_enquiries": [{"session_ref": c["session_ref"], "agent_id": c["agent_id"],
                                  "agent_name": by_id.get(c["agent_id"], {}).get("name") or c["agent_id"]} for c in others],
             "shared_with_other_agent": any(c["agent_id"] != e["assigned_agent_id"] for c in others),
         })
+
+    proposed = None
+    if not e["assigned_agent_id"]:
+        try:
+            pick = allocation.pick_agent(agents, {})
+            proposed = {"id": pick["id"], "name": pick["name"]}
+        except RuntimeError:
+            proposed = None
+
+    admin = {**e["admin"], "notes": e["admin"].get("notes") or []}
     return {
         "summary": _summary(e, by_id),
+        "data": e["data"],
         "record": e["data"],
-        "admin": e["admin"],
+        "admin": admin,
+        "agents": [{**a, "capacity": config.AGENT_MAX_ACTIVE_LEADS} for a in agents],
         "assigned_agent": by_id.get(e["assigned_agent_id"]) if e["assigned_agent_id"] else None,
+        "proposed_agent": proposed,
+        "can_assign": True,
         "history": store.history(ref=ref),
         "claims": store.claims_for(ref),
         "matches": matches,
+        "matched_properties": matched_properties,
     }
 
 
@@ -232,12 +281,53 @@ def assign(body: AssignIn, ref: str = Path(..., pattern=REF_PATTERN), user: dict
     reason = body.reason.strip() or "Manual assignment by admin"
     store.admin_update(ref, status="assigned", agent_id=body.agent_id,
                        patch={"last_assigned_by": user["username"], "last_assigned_at": _now()})
-    numbers = [m["property_number"] for m in e["data"].get("matches", [])]
-    store.set_claims(ref, body.agent_id, numbers)
+    store.set_claims(ref, body.agent_id, _claim_numbers(e))
     store.add_history(ref, "reassign" if previous else "manual", body.agent_id, previous, user["username"], reason)
     allocation.commit_assignment(body.agent_id, {"session_ref": ref, "kind": "manual",
                                                  "previous_agent": previous, "by": user["username"], "reason": reason})
     return {"ok": True, "agent_id": body.agent_id, "previous_agent_id": previous, "warning": warning}
+
+
+@router.post("/enquiries/{ref}/update")
+def update_enquiry(body: UpdateIn, ref: str = Path(..., pattern=REF_PATTERN),
+                   user: dict = Depends(auth.require_admin_role)):
+    """One call for the dashboard's 'Follow-up and notes' card: status, followed-up flag, note."""
+    e = _get_enquiry_or_404(ref)
+    agent_id = e["assigned_agent_id"]
+    patch: Dict[str, Any] = {}
+    status: Optional[str] = None
+    extra: Dict[str, Any] = {}
+
+    if body.status == "closed":
+        status = "closed"
+        patch.update(closed_by=user["username"], closed_at=_now())
+        store.release_claims(ref)
+    elif body.status == "unassigned":
+        status = "unassigned"
+        extra["agent_id"] = None
+        patch["unassigned_by"] = user["username"]
+        store.release_claims(ref)
+        if agent_id:
+            store.add_history(ref, "unassign", agent_id, agent_id, user["username"], "Unassigned by admin")
+    elif body.status == "recommended":
+        status = "assigned" if agent_id else "unassigned"
+        patch.update(reopened_by=user["username"], reopened_at=_now())
+        if agent_id:
+            store.set_claims(ref, agent_id, _claim_numbers(e))
+
+    if body.followed_up is True:
+        patch.update(followed_up_at=_now(), followed_up_by=user["username"])
+    elif body.followed_up is False:
+        patch["followed_up_at"] = None
+
+    note = body.note.strip()
+    if note:
+        patch["notes"] = _with_note(e["admin"], user, note)
+
+    if status is None and not patch:
+        return {"ok": True, "unchanged": True}
+    store.admin_update(ref, status=status, patch=patch, **extra)
+    return {"ok": True}
 
 
 @router.post("/enquiries/{ref}/status")
@@ -257,24 +347,28 @@ def set_status(body: StatusIn, ref: str = Path(..., pattern=REF_PATTERN), user: 
         new_status = "assigned" if agent_id else "unassigned"
         store.admin_update(ref, status=new_status, patch={"reopened_by": user["username"], "reopened_at": _now()})
         if agent_id:
-            store.set_claims(ref, agent_id, [m["property_number"] for m in e["data"].get("matches", [])])
+            store.set_claims(ref, agent_id, _claim_numbers(e))
     return {"ok": True}
 
 
 @router.post("/enquiries/{ref}/follow-up")
 def follow_up(body: FollowUpIn, ref: str = Path(..., pattern=REF_PATTERN), user: dict = Depends(auth.require_admin_role)):
-    _get_enquiry_or_404(ref)
-    store.admin_update(ref, patch={"followed_up_at": _now(), "followed_up_by": user["username"],
-                                   "follow_up_note": body.note.strip()})
+    e = _get_enquiry_or_404(ref)
+    note = body.note.strip()
+    patch: Dict[str, Any] = {"followed_up_at": _now(), "followed_up_by": user["username"], "follow_up_note": note}
+    if note:
+        patch["notes"] = _with_note(e["admin"], user, note)
+    store.admin_update(ref, patch=patch)
     return {"ok": True}
 
 
 # ------------------------------------------------------------------ agents
 @router.get("/agents")
-def agents(user: dict = Depends(auth.current_admin)):
+def agents(request: Request, user: dict = Depends(auth.current_admin)):
     all_agents = allocation.load_agents()
     enq = store.list_enquiries()
     claims = _claims_map()
+    props = request.app.state.properties
     out = []
     for a in all_agents:
         assigned = [{"session_ref": e["session_ref"], "customer_name": e["customer_name"], "created_at": e["created_at"]}
@@ -282,22 +376,27 @@ def agents(user: dict = Depends(auth.current_admin)):
         engaged = sorted(n for n, cl in claims.items() if any(c["agent_id"] == a["id"] for c in cl))
         shared = [n for n in engaged if len({c["agent_id"] for c in claims[n]}) > 1]
         out.append({**a, "capacity": config.AGENT_MAX_ACTIVE_LEADS,
+                    "assigned_in_system": a.get("live_leads", 0),
+                    "properties_responsible": sum(1 for p in props if p.agent_id == a["id"]),
                     "assigned_enquiries": assigned, "assigned_count": len(assigned),
                     "properties_engaged": engaged, "properties_shared_with_other_agents": shared,
                     "history": store.history(agent_id=a["id"], limit=20)})
-    return {"agents": out}
+    return {"items": out, "agents": out}
 
 
 # ------------------------------------------------------------------ properties
 @router.get("/catalog")
 def catalog(request: Request, user: dict = Depends(auth.current_admin)):
     props = request.app.state.properties
+    furnishing = sorted({p.furnished for p in props if p.furnished})
     return {
         "locations": sorted({p.location for p in props}),
         "property_types": sorted({p.property_type for p in props if p.property_type}),
         "availability": sorted({p.availability for p in props}),
-        "furnishing": sorted({p.furnished for p in props if p.furnished}),
+        "furnished": furnishing,
+        "furnishing": furnishing,
         "bedrooms": sorted({p.bedrooms for p in props}),
+        "amenities": sorted({a for p in props for a in p.amenities}),
     }
 
 
@@ -308,6 +407,7 @@ def properties(request: Request,
                availability: str = Query("", max_length=40),
                property_type: str = Query("", max_length=60),
                furnished: str = Query("", max_length=40),
+               amenity: str = Query("", max_length=60),
                bedrooms: Optional[int] = Query(None, ge=0, le=20),
                min_rent: Optional[int] = Query(None, ge=0),
                max_rent: Optional[int] = Query(None, ge=0),
@@ -315,12 +415,15 @@ def properties(request: Request,
                engagement: str = Query("", pattern=r"^(|free|engaged|shared|at_capacity|any)$"),
                sort: str = Query("number", pattern=r"^(number|rent|-rent)$"),
                page: int = Query(1, ge=1),
-               page_size: int = Query(50, ge=1, le=200),
+               page_size: int = Query(50, ge=1, le=500),
+               limit: Optional[int] = Query(None, ge=1, le=500),
                user: dict = Depends(auth.current_admin)):
+    size = limit or page_size
     by_id = {a["id"]: a for a in allocation.load_agents()}
     claims = _claims_map()
     rows = []
     ql = q.lower().strip()
+    al = amenity.lower().strip()
     for p in request.app.state.properties:
         if location and p.location != location:
             continue
@@ -338,8 +441,10 @@ def properties(request: Request,
             continue
         if pet is not None and p.pet_friendly != pet:
             continue
+        if al and al not in {a.lower() for a in p.amenities}:
+            continue
         if ql and not any(ql in str(x).lower() for x in
-                          (p.number, p.apartment, p.location, p.nearest_metro, p.property_type,
+                          (p.number, p.apartment, p.location, p.nearest_metro, p.property_type, p.owner_ref,
                            " ".join(p.amenities), p.internal_notes, p.agent_id)):
             continue
         row = _property_full(p, claims.get(p.number), by_id)
@@ -355,8 +460,8 @@ def properties(request: Request,
         rows.sort(key=lambda r: -r["rent"])
     else:
         rows.sort(key=lambda r: r["number"])
-    start = (page - 1) * page_size
-    return {"total": len(rows), "page": page, "page_size": page_size, "items": rows[start:start + page_size]}
+    start = (page - 1) * size
+    return {"total": len(rows), "page": page, "page_size": size, "items": rows[start:start + size]}
 
 
 @router.get("/properties/{number}")
@@ -379,3 +484,8 @@ def property_detail(request: Request, number: str = Path(..., pattern=PROP_PATTE
 @router.get("/history")
 def all_history(limit: int = Query(200, ge=1, le=1000), user: dict = Depends(auth.current_admin)):
     return {"items": store.history(limit=limit)}
+
+
+# ------------------------------------------------------------------ agent dashboard API
+from app.api_agent import router as _agent_router  # noqa: E402
+router.include_router(_agent_router)

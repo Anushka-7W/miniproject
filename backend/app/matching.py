@@ -41,6 +41,29 @@ def _meets(p: Property, req: Dict[str, Any]) -> bool:
     return all(matches(p, c) for c in req["criteria"])
 
 
+def negotiation_note(req: Dict[str, Any], p: Property) -> str:
+    """Client-safe note for a flexible preference the home does not meet."""
+    crit = (req.get("criteria") or [None])[0]
+    key = getattr(crit, "key", "")
+    if key == "pet_friendly":
+        return "Not listed as pet friendly - we could negotiate about pets with the owner."
+    if key == "furnished":
+        if p.furnished:
+            return f"This home is {p.furnished.lower()} - furnishing is often flexible and can be discussed with the owner."
+        return "Furnishing differs from your preference - it can often be discussed with the owner."
+    if key == "property_type":
+        if p.property_type:
+            return f"This is a {p.property_type}, not your preferred type - our team can talk through the options with you."
+        return "The property type differs from your preference - our team can talk through the options with you."
+    if key in ("car_parking", "bike_parking"):
+        return "The parking you asked for isn't listed - we can check with the owner about arrangements."
+    if key == "amenities":
+        return f"{crit.value} isn't listed - we can check with the owner."
+    if key == "metro_distance_km":
+        return "The metro is a little further than you preferred."
+    return f"Doesn't fully match your preference ({req['label']}) - this may be negotiable."
+
+
 def _demand_bucket(demand: Dict[str, int], number: str) -> int:
     return min(demand.get(number, 0), config.PROPERTY_MAX_ACTIVE_CLAIMS)
 
@@ -56,20 +79,22 @@ def rank_candidates(candidates: List[Property], criteria: List[Criterion],
     for p in candidates:
         unmet = [r["label"] for r in hard if not _meets(p, r)]
         hits = [r["label"] for r in soft if _meets(p, r)]
+        missed = [r for r in soft if not _meets(p, r)]
         key = (len(unmet), -len(hits), p.number in stretch, _demand_bucket(demand, p.number), p.rent, p.number)
-        rows.append((key, p, unmet, hits))
+        rows.append((key, p, unmet, hits, missed))
     rows.sort(key=lambda t: t[0])
 
     out: List[Match] = []
-    for i, (_, p, unmet, hits) in enumerate(rows[:top_n], 1):
+    for i, (_, p, unmet, hits, missed) in enumerate(rows[:top_n], 1):
         is_stretch = p.number in stretch
         highlights = highlights_for(p, criteria)
         highlights += [f"Meets your requirement: {r['label']}" for r in hard if r["label"] not in unmet]
         highlights += [f"Matches your preference: {h}" for h in hits]
         tradeoffs = [f"Does not include: {u}" for u in unmet]
+        tradeoffs += [negotiation_note(r, p) for r in missed]
         if is_stretch and ceiling:
             tradeoffs.append(f"Rent is Rs.{p.rent - ceiling:,} above the budget you selected")
-        why = (f"rank {i}: unmet hard={len(unmet)}, soft preferences met={len(hits)}, "
+        why = (f"rank {i}: unmet hard={len(unmet)}, soft preferences met={len(hits)}/{len(hits) + len(missed)}, "
                f"stretch budget={'yes' if is_stretch else 'no'}, "
                f"other active enquiries={demand.get(p.number, 0)}, rent Rs.{p.rent:,}")
         out.append(Match(property=p, rank=i, highlights=highlights, tradeoffs=tradeoffs,

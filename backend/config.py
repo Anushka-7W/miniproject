@@ -57,6 +57,7 @@ PROPERTY_MAX_ACTIVE_CLAIMS = _int("PROPERTY_MAX_ACTIVE_CLAIMS", 3)
 AGENT_CONTACT_WINDOW = "within one working day"
 OFFICE_MAP_URL = os.getenv("OFFICE_MAP_URL", "https://share.google/0MlS2KE1toOlaz1bl")
 OFFICE_LABEL = os.getenv("OFFICE_LABEL", "Visit our office")
+OFFICE_PHONE = os.getenv("OFFICE_PHONE", "")
 
 # ---------------- Admin security ----------------
 ADMIN_SESSION_TTL_MINUTES = _int("ADMIN_SESSION_TTL_MINUTES", 60)

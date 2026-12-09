@@ -1,55 +1,107 @@
 import { useEffect } from 'react';
+import { Link } from 'react-router-dom';
 import { adminApi } from '../api/adminApi.js';
 import { useLoader } from './hooks.js';
-import { ErrorNote, KV, Loading, money } from './ui.jsx';
+import { Badge, EngagementBadge, ErrorNote, KV, Loading, StatusBadge, money, shortAgent, when } from './ui.jsx';
+
+const SKIP = new Set(['engagement', 'amenities', 'extras', 'recommended_in', 'responsible_agent_name']);
+
+const fmt = (k, v) => {
+  if (v === null || v === undefined || v === '') return '-';
+  if (typeof v === 'boolean') return v ? 'Yes' : 'No';
+  if (['rent', 'deposit'].includes(k)) return money(v);
+  return String(v);
+};
 
 export default function PropertyDialog({ number, onClose }) {
-  const { data: p, error, loading } = useLoader(() => adminApi.property(number), [number]);
+  const { data: x, error, loading } = useLoader(() => adminApi.property(number), [number], 10000);
 
   useEffect(() => {
-    const onKey = (e) => e.key === 'Escape' && onClose();
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
+    const onKey = (e) => { if (e.key === 'Escape') onClose(); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
 
-  let rows = [];
-  if (p) {
-    rows = [
-      ['Reference', p.number],
-      ['Apartment #', p.apartment],
-      ['Type', p.property_type],
-      ['Locality', p.location],
-      ['Bedrooms', p.bedrooms],
-      ['Bathrooms', p.bathrooms],
-      ['Area (sq ft)', p.area_sqft],
-      ['Floor', p.floor],
-      ['Rent', money(p.rent)],
-      ['Negotiable', p.negotiable ? 'Yes' : 'No'],
-      ['Deposit', money(p.deposit)],
-      ['Pet friendly', p.pet_friendly ? 'Yes' : 'No'],
-      ['Furnishing', p.furnished],
-      ['Parking', p.parking],
-      ['Amenities', (p.amenities || []).join(', ')],
-      ['Availability', p.availability],
-      ['Nearest metro', `${p.nearest_metro || '-'} (${p.metro_distance_km ?? '?'} km, approx.)`],
-      ['Owner ref', p.owner_ref],
-      ['Agent responsible', `${p.agent_name || '-'} ${p.agent_id}`],
-      ['Internal notes', p.internal_notes],
-      ['Data source', p.data_source + (p.is_sample_data ? ' (synthetic, not a real listing)' : '')],
-      ['Recommended in', (p.recommended_in || []).join(', ') || '-'],
-      ...Object.entries(p.extras || {}),
-    ];
-  }
+  const eg = x?.engagement;
+  const rows = x
+    ? [
+        ...Object.entries(x).filter(([k]) => !SKIP.has(k)).map(([k, v]) => [k.replace(/_/g, ' '), fmt(k, v)]),
+        ['listed agent', shortAgent(x.responsible_agent_name) || '-'],
+      ]
+    : [];
 
   return (
-    <div className="modal-back" onClick={onClose}>
+    <div className="modal-back" onClick={onClose} role="presentation">
       <div className="modal" role="dialog" aria-modal="true" aria-label={`Property ${number}`}
         onClick={(e) => e.stopPropagation()}>
-        <h2 style={{ marginBottom: 10 }}>Property {number}</h2>
-        {loading && !p && <Loading />}
+        <div className="acard-head">
+          <h2>{number}{x ? ` - ${x.location}` : ''}</h2>
+          <button className="btn small" onClick={onClose}>Close</button>
+        </div>
+
+        {loading && !x && <Loading />}
         <ErrorNote message={error} />
-        {p && <KV rows={rows} />}
-        <p style={{ marginTop: 14 }}><button className="btn" onClick={onClose}>Close</button></p>
+
+        {x && (
+          <>
+            <p style={{ marginBottom: 8 }}>
+              <Badge tone={x.availability === 'Available' ? 'ok' : 'warn'}>{x.availability}</Badge>{' '}
+              <EngagementBadge engagement={eg} />
+            </p>
+
+            {eg.claims.length > 0 && (
+              <div className="table-wrap" style={{ marginBottom: 12 }}>
+                <table>
+                  <thead><tr><th>Enquiry</th><th>Agent</th><th>Since</th></tr></thead>
+                  <tbody>
+                    {eg.claims.map((c) => (
+                      <tr key={c.session_ref}>
+                        <td><Link to={`/admin/enquiries/${c.session_ref}`} onClick={onClose}>{c.session_ref}</Link></td>
+                        <td>{shortAgent(c.agent_name)}</td>
+                        <td>{when(c.since)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+            {(eg.state === 'shared' || eg.state === 'at_capacity') && (
+              <p className="small" style={{ marginBottom: 12 }}>
+                <Badge tone="warn">Heads up</Badge>{' '}
+                {eg.state === 'shared'
+                  ? 'More than one agent is working this home. Coordinate viewings and offers.'
+                  : 'This home has reached the active-enquiry limit. New enquiries are steered to other homes.'}
+              </p>
+            )}
+
+            <KV rows={rows} />
+
+            <h3 style={{ margin: '14px 0 6px', fontSize: 15 }}>Amenities</h3>
+            <div className="chips-inline">
+              {(x.amenities || []).length === 0 ? <span className="muted">none</span>
+                : x.amenities.map((a) => <span className="tag" key={a}>{a}</span>)}
+            </div>
+
+            {Object.keys(x.extras || {}).length > 0 && (
+              <>
+                <h3 style={{ margin: '14px 0 6px', fontSize: 15 }}>Other columns</h3>
+                <KV rows={Object.entries(x.extras).map(([k, v]) => [k, v])} />
+              </>
+            )}
+
+            <h3 style={{ margin: '14px 0 6px', fontSize: 15 }}>Recommended in</h3>
+            {x.recommended_in.length === 0 ? <p className="muted">Not recommended yet.</p> : (
+              <ul className="plain-list">
+                {x.recommended_in.map((e) => (
+                  <li key={e.session_ref}>
+                    <Link to={`/admin/enquiries/${e.session_ref}`} onClick={onClose}>{e.session_ref}</Link>{' '}
+                    - {e.customer_name} <StatusBadge status={e.status} />{e.agent_id ? ` (${e.agent_id})` : ''}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </>
+        )}
       </div>
     </div>
   );

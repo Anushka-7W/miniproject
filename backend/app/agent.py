@@ -4,7 +4,7 @@ import config
 from app import allocation, comment_analysis, pipeline, recorder
 from app.intake import PreferenceInterview
 from app.models import Customer, LeadState
-from app.terminal_ui import BaseTerminal
+from app.terminal_ui import BaseTerminal, MenuItem
 
 
 def _validate_comment(text: str):
@@ -16,6 +16,7 @@ class LeadAgent:
     Agentic controller: inspects state -> decides next action -> runs it -> repeats.
     Customer phase: adaptive interview (at least config.MIN_QUESTIONS questions) -> optional comments
     -> deterministic search -> sanitised cards -> AUTOMATIC agent assignment -> one clear result.
+    If nothing matches, the client is offered 'connect with our team' (least-loaded agent).
     There is no approval step; admins can reassign from the dashboard.
     """
 
@@ -106,12 +107,24 @@ class LeadAgent:
                 self.ui.say(f"  Email:      {agent['email']}")
         if res.get("next_steps"):
             self.ui.say(res["next_steps"])
-        self.ui.say(f"{res['office']['label']}: {res['office']['map_url']}")
+        office = res["office"]
+        if office.get("phone"):
+            self.ui.say(f"Office phone: {office['phone']}")
+        self.ui.say(f"{office['label']}: {office['map_url']}")
+
+        if res.get("can_connect"):
+            pick = self.ui.choose(res["connect_prompt"], [
+                MenuItem("Yes, connect me with the team", True, "option"),
+                MenuItem("No, thanks", False, "skip"),
+            ])
+            if pick is True:
+                pipeline.connect_with_team(s)
+                self._show_result(s)
 
     def _show_staff(self, s: LeadState) -> None:
         self._staff_banner()
         if s.agent:
-            self.ui.say(f"Auto-assigned -> {s.agent['name']}")
+            self.ui.say(f"Assigned -> {s.agent['name']}")
             self.ui.say(f"  Reason: {s.assignment_reason}")
             self.ui.say("Current agent workload:\n" + allocation.workload_table(allocation.load_agents()))
             for num, others in (s.search_report.get("shared_properties") or {}).items():

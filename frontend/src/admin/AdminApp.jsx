@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Navigate, Route, Routes } from 'react-router-dom';
+import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { adminApi, setUnauthorizedHandler } from '../api/adminApi.js';
 import { AdminContext } from './AdminContext.jsx';
 import AdminLogin from './AdminLogin.jsx';
@@ -9,10 +9,13 @@ import EnquiryList from './EnquiryList.jsx';
 import EnquiryDetail from './EnquiryDetail.jsx';
 import Agents from './Agents.jsx';
 import Properties from './Properties.jsx';
+import AgentApp from '../agent/AgentApp.jsx';
 
 export default function AdminApp() {
   const [user, setUser] = useState(null);
   const [checking, setChecking] = useState(true);
+  const { pathname } = useLocation();
+  const isAgentArea = /^\/admin\/agent(\/|$)/.test(pathname);
 
   useEffect(() => {
     setUnauthorizedHandler(() => setUser(null));
@@ -29,6 +32,7 @@ export default function AdminApp() {
     setUser(null);
   }, []);
 
+  if (isAgentArea) return <AgentApp />;
   if (checking) return <p className="muted" style={{ padding: 16 }}>Loading...</p>;
   if (!user) return <AdminLogin onLoggedIn={setUser} />;
 

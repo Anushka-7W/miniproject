@@ -1,7 +1,7 @@
 /* Tiny dependency-free charts. */
 
-/* Area trend, drawn for the dark hero panel. */
-export function Trend({ data }) {
+/* Area trend. Defaults to the light blue used on the dark hero panel. */
+export function Trend({ data, color = '#b5d1ec' }) {
   const max = Math.max(1, ...data.map((d) => d.value));
   const n = data.length;
   const pts = data.map((d, i) => ({
@@ -16,12 +16,12 @@ export function Trend({ data }) {
         <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
           <defs>
             <linearGradient id="trendFill" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0" stopColor="#b5d1ec" stopOpacity="0.45" />
-              <stop offset="1" stopColor="#b5d1ec" stopOpacity="0" />
+              <stop offset="0" stopColor={color} stopOpacity="0.45" />
+              <stop offset="1" stopColor={color} stopOpacity="0" />
             </linearGradient>
           </defs>
           <path d={area} fill="url(#trendFill)" />
-          <path d={line} fill="none" stroke="#b5d1ec" strokeWidth="2" vectorEffect="non-scaling-stroke"
+          <path d={line} fill="none" stroke={color} strokeWidth="2" vectorEffect="non-scaling-stroke"
             strokeLinejoin="round" strokeLinecap="round" />
         </svg>
         {pts.map((p, i) => (

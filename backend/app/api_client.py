@@ -80,6 +80,11 @@ def _step(s: LeadState) -> str:
     return "results"
 
 
+def _answered(s: LeadState):
+    """What the client has chosen so far (for the 'What we understood' panel)."""
+    return [{"topic": a.topic, "answer": a.label} for a in s.answers if not a.skipped]
+
+
 def _question_payload(entry: Dict[str, Any], pool) -> Dict[str, Any]:
     s: LeadState = entry["state"]
     candidates = filtering.filter_by_answers(pool, s.answers)
@@ -99,13 +104,16 @@ def _question_payload(entry: Dict[str, Any], pool) -> Dict[str, Any]:
         "questions_asked": len(s.answers),
         "min_questions": config.MIN_QUESTIONS,
         "remaining_homes": len(candidates),
+        "answered": _answered(s),
         "question": None if q is None else {
             "key": q.key,
             "topic": q.topic,
             "text": q.text,
             "mode": q.mode,                     # filter | preference | profile
+            "required": q.required,             # location and bedrooms cannot be skipped
             "options": [{"index": i, "label": o.label, "count": o.count} for i, o in enumerate(q.options)],
-            "can_skip": True,
+            "searchable": len(q.options) > config.SEARCH_THRESHOLD,
+            "can_skip": not q.required,
             "can_go_back": bool(s.answers),
         },
     }
@@ -161,6 +169,8 @@ def answer(body: AnswerIn, request: Request, x_client_session: Optional[str] = H
             if s.preferences_done or q is None:
                 raise HTTPException(409, "All questions have been answered.")
             if body.action == "skip":
+                if q.required:
+                    raise HTTPException(409, "This question is required. Please choose an option.")
                 apply_choice(pool, s.answers, q, SKIP)
             else:
                 if body.option_index is None or body.option_index >= len(q.options):
@@ -182,7 +192,8 @@ def comments(body: CommentIn, request: Request, x_client_session: Optional[str] 
             raise HTTPException(409, "Your recommendations have already been generated.")
         pipeline.analyse_comment(s, body.text, request.app.state.catalog)   # original text kept verbatim
         recorder.save(s)
-        return {"ok": True, "step": _step(s), "noted": comment_analysis.client_notes(s.comment_analysis)}
+        notes = comment_analysis.client_notes(s.comment_analysis)
+        return {"ok": True, "step": _step(s), "noted": notes, "understood": notes}
 
 
 @router.post("/recommendations")
@@ -208,7 +219,7 @@ def assignment(x_client_session: Optional[str] = Header(default=None)):
     entry = _entry(x_client_session)
     s: LeadState = entry["state"]
     if not s.presented:
-        return {"outcome": "in_progress", "message": "", "agent": None, "next_steps": "",
+        return {"outcome": "in_progress", "matched": None, "message": "", "agent": None, "next_steps": "",
                 "office": {"label": config.OFFICE_LABEL, "map_url": config.OFFICE_MAP_URL},
                 "poll_after_ms": config.CLIENT_POLL_INTERVAL_MS}
     return pipeline.client_assignment(s.session_ref)

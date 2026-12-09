@@ -24,6 +24,32 @@ export const STATUS_LABELS = {
   closed: 'Closed',
 };
 
+export const STAGE_LABELS = {
+  questions: 'Answering questions',
+  comments: 'Adding comments',
+  results: 'Viewing results',
+  agent_assigned: 'Agent assigned',
+  awaiting_agent: 'Awaiting agent',
+  no_match: 'No match',
+};
+
+/* Falls back to a readable version of the raw stage, e.g. "some_stage" -> "Some stage" */
+export function stageLabel(stage) {
+  if (!stage) return '-';
+  if (STAGE_LABELS[stage]) return STAGE_LABELS[stage];
+  const s = String(stage).replace(/_/g, ' ');
+  return s.charAt(0).toUpperCase() + s.slice(1);
+}
+
+/* Returns { phone, email } for an agent. Safe for null/undefined. */
+export function agentContact(agent) {
+  if (!agent) return { phone: '', email: '' };
+  return {
+    phone: agent.phone || agent.mobile || agent.phone_number || agent.contact || '',
+    email: agent.email || '',
+  };
+}
+
 /* "Agent A (Ravi Kumar)" -> "Ravi Kumar" */
 export function shortAgent(name) {
   if (!name) return '';
@@ -73,6 +99,13 @@ export function Badge({ tone = '', children }) {
 export function StatusBadge({ status }) {
   const tone = status === 'assigned' ? 'ok' : status === 'unassigned' || status === 'pending_approval' ? 'warn' : '';
   return <Badge tone={tone}>{STATUS_LABELS[status] || status}</Badge>;
+}
+
+/* How busy a property is: free | engaged | shared | at_capacity */
+export function EngagementBadge({ engagement }) {
+  if (!engagement) return null;
+  const tone = { free: '', engaged: 'ok', shared: 'warn', at_capacity: 'err' }[engagement.state] || '';
+  return <Badge tone={tone}>{engagement.label}</Badge>;
 }
 
 export function PageHead({ title, sub, children }) {
